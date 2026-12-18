@@ -1,0 +1,158 @@
+# Bike GPS Navigator (ESP32-C3 + NEO-6M + round GC9A01)
+
+Turn-by-turn navigation on a 1.28" round display. You pick the destination on your
+phone; the phone works out the route and a street map along it and sends both to
+the device over Wi-Fi. The device then navigates **on its own**: your phone can
+stay in your pocket with the screen off. The route is saved in flash, so it
+survives power cuts.
+
+![Round display screens](docs/screens.png)
+
+## Hardware
+
+| Part | Pin on ESP32-C3 Super Mini |
+|---|---|
+| NEO-6M V2 **TX** | GPIO **5** (ESP RX) |
+| NEO-6M V2 **RX** | GPIO **6** (ESP TX) |
+| NEO-6M VCC / GND | 3V3 (or 5V) / GND |
+| GC9A01 SCL (SCK) | GPIO 0 |
+| GC9A01 SDA (MOSI) | GPIO 1 |
+| GC9A01 DC | GPIO 2 |
+| GC9A01 CS | GPIO 3 |
+| GC9A01 RST | GPIO 4 |
+| GC9A01 VCC / GND / BL | 3V3 / GND / 3V3 |
+| Button | on-board **BOOT** button (GPIO 9), nothing to wire |
+| Battery | charger module (e.g. TP4056) OUT+ → 5V pin, OUT- → GND |
+
+The firmware switches the GPS to 38400 baud / 5 Hz updates and the "automotive"
+motion model at every start-up (falls back to 9600 baud / 1 Hz if that fails).
+
+## Build & flash
+
+```bash
+pio run -t upload        # PlatformIO (VS Code or CLI)
+pio device monitor       # optional: logs at 115200
+```
+
+`tools/embed_web.py` runs before every build and packs `web/index.html` and
+`web/setup.html` (gzipped) into `include/web_assets.h`, so edit the HTML files,
+not the header. The `huge_app.csv` partition table is required: the firmware is
+about 1.4 MB and the route is stored in the 896 KB LittleFS partition.
+
+## First ride: connecting your phone
+
+1. Power on. With no saved Wi-Fi the screen shows **Wi-Fi setup** with a QR code.
+2. Scan that QR code with the phone camera (or join `BikeGPS-XXXX` with the
+   password on screen). The setup page opens by itself (or open `192.168.4.1`).
+3. Pick your **phone's hotspot** and enter its password. On iPhone, turn on
+   *Maximize Compatibility* so the hotspot uses 2.4 GHz.
+4. Turn the hotspot on. The device joins it and shows a second QR code with its
+   address (for example `http://192.168.43.27/`, or `http://bikegps.local`).
+   Scan it and add the page to your home screen.
+
+From then on the device joins the hotspot automatically each time you power it on
+(it remembers 3 networks). To change networks, hold the button for 6 seconds.
+
+## Navigating
+
+On the phone page: search a place (or paste `lat,lng`, tap a recent place, or
+long-press the map) and pick it. The phone then:
+
+1. gets a route from OSRM (Motorbike = car profile, or Bicycle),
+2. downloads the streets around the route from OpenStreetMap (Overpass),
+3. simplifies everything to fit the device memory and uploads it (a few KB to ~100 KB).
+
+The phone needs mobile data for this step only. If you go off route and the page
+is open, it plans a new route and sends it automatically (at most every 20 s).
+
+### Round display screens (short-press the BOOT button to switch)
+
+| Screen | Shows |
+|---|---|
+| **Map** | Heading-up moving map, street lines, route ahead (blue), travelled part (grey), next turn arrow + distance + street name, speed, distance left, arrival time. Zoom follows speed and zooms in before turns. |
+| **Overview** | Whole route north-up, start, destination and your position. |
+| **Dash** | Speed gauge, clock, trip distance, moving time, average, max, altitude, satellites. |
+| **QR** | Address of the phone app (or the setup hotspot details). |
+
+Button: **short press** = next screen, **hold 1 s** = zoom (Auto, 80 m, 150 m,
+300 m, 600 m, 1.2 km), **hold 6 s** = Wi-Fi setup hotspot. The two dots on the
+side show GPS (green fix / amber searching / red no data) and Wi-Fi (green
+connected, ring = phone app open).
+
+## How it fits together
+
+```
+ phone browser (served by the device)          ESP32-C3
+ ┌─────────────────────────────────┐   HTTP   ┌───────────────────────────────┐
+ │ web/index.html                  │ ───────▶ │ net.cpp  WebServer + API      │
+ │  search  (Nominatim)            │  route   │ app.cpp  state, trip, trail   │
+ │  route   (OSRM)                 │  package │ nav.cpp  route parser, snap,  │
+ │  streets (Overpass)             │ ◀─────── │          next turn, off-route │
+ │  encode -> BGR1 text package    │  status  │ gps.cpp  NEO-6M 5 Hz          │
+ └─────────────────────────────────┘          │ ui.cpp   LovyanGFX screens    │
+                                              └───────────────────────────────┘
+```
+
+**Route package (BGR1)** – plain text, projected to metres around an origin so the
+device never does map maths in degrees:
+
+```
+BGR1
+I <id>
+O <lat0> <lon0>                 projection origin
+D <lat> <lon> <name>            destination
+M <metres> <seconds> <profile>
+P <n>          then n lines:  x y              (route, metres)
+S <n>          then n lines:  pt angle kind exit name
+W <ways> <pts> then one line per street: class x y x y ...
+E
+```
+
+Limits (`src/config.h` and `LIMITS` in `web/index.html`, keep them equal):
+1500 route points, 200 turns, 4500 street points, 1200 streets.
+
+### HTTP API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/status` | GPS, navigation, trip, Wi-Fi as JSON |
+| POST | `/api/route` | multipart upload of a BGR1 package |
+| GET | `/api/route` | the stored package |
+| POST | `/api/route/clear` | end navigation |
+| GET | `/api/trail` | breadcrumb trail `[[lat,lng],...]` |
+| POST | `/api/cmd` | `view=0..3`, `zoom=0..5`, `tz=<minutes>`, `tripreset=1` |
+| GET/POST | `/api/wifi` | list saved networks / add one (`ssid`, `pass`) |
+| POST | `/api/wifi/forget` | `ssid=...` or `all=1` |
+| GET | `/api/scan` | nearby networks (setup page) |
+
+USB serial (115200) still prints `[DATA] {...}` every second and accepts `IP?`,
+`WIFI:ssid,pass`, `WIFI:FORGET`, `SETUP`, `CLEAR`, so the old USB dashboard
+(`tools/usb-dashboard.html`) keeps working.
+
+## Tests (on a PC, no hardware)
+
+```bash
+pio run                      # once, downloads LovyanGFX
+npm i jsdom                  # optional, for the phone-app test
+bash test/host/run_tests.sh
+```
+
+- `encode_test.js` – route encoder: simplification, turn angles, ASCII names, size limits
+- `webapp_test.js` – phone page in jsdom: search → route → streets → upload → auto re-route
+- `test_nav.cpp` – device parser and navigator: next turn, distance left, off-route, arrival, bad files
+- `preview.cpp` – renders every screen with the real UI code to `/tmp/preview_*.ppm`
+
+## Notes and limits
+
+- Street names are shown in ASCII; names written only in other scripts fall back
+  to the road number or are left out (the display font has Latin letters only).
+- Routing and street data come from public OpenStreetMap services
+  (routing.openstreetmap.de, router.project-osrm.org, overpass-api.de). They are
+  free but rate-limited; for a commercial product, host your own OSRM/Overpass or
+  use a paid provider and change the URLs in `web/index.html`.
+- The phone page uses `http://` (the device can't do HTTPS), so the browser
+  cannot use the phone's own GPS; the route always starts at the device position.
+- No battery percentage: every ADC-capable pin of the C3 (GPIO 0-4) is already
+  used by the display.
+- Many C3 Super Mini boards have weak Wi-Fi; the firmware limits TX power to
+  8.5 dBm, which is the usual fix (`WIFI_TX_POWER` in `src/config.h`).

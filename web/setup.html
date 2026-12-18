@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0f14">
+<title>Bike GPS · Wi-Fi setup</title>
+<style>
+:root{--bg:#0b0f14;--panel:#131920;--panel2:#1b232c;--line:#28323e;--text:#eef2f6;--muted:#8d9aa8;--go:#2fd27a;--bad:#ff6363}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:15px;padding:16px;max-width:520px;margin:0 auto}
+h1{font-size:22px;margin:6px 0 4px}
+p{color:var(--muted);line-height:1.5;font-size:14px}
+.card{background:var(--panel2);border-radius:14px;padding:14px;margin-top:14px}
+.card h2{font-size:12px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+input,button{font:inherit;color:inherit}
+.field{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);outline:none;margin-top:8px}
+.field:focus{border-color:#2f80ff}
+.btn{width:100%;margin-top:12px;padding:13px;border-radius:11px;border:0;background:var(--go);color:#04210f;font-weight:800}
+.btn.sm{width:auto;margin:0;padding:6px 11px;font-size:12.5px;background:var(--panel);color:var(--text);border:1px solid var(--line)}
+.btn:disabled{opacity:.5}
+#nets button{display:flex;justify-content:space-between;width:100%;text-align:left;padding:11px 12px;background:var(--bg);border:0;border-bottom:1px solid var(--line)}
+#nets button:first-child{border-radius:10px 10px 0 0}#nets button:last-child{border-radius:0 0 10px 10px;border-bottom:0}
+#nets small{color:var(--muted)}
+.msg{margin-top:12px;font-size:14px;line-height:1.5;color:var(--muted)}
+.msg.err{color:var(--bad)}.msg.good{color:var(--go)}
+ol{margin:6px 0 0 18px;color:var(--muted);font-size:14px;line-height:1.6}
+code{color:var(--text);background:var(--bg);padding:1px 5px;border-radius:5px}
+</style>
+</head>
+<body>
+<h1>Bike GPS · Wi-Fi setup</h1>
+<p>The navigator uses your phone's internet through its <b>hotspot</b>. Tell it the hotspot name and password once; it reconnects by itself every ride.</p>
+<ol>
+  <li>Turn on your phone's hotspot. On iPhone enable <b>Maximize Compatibility</b> (2.4 GHz).</li>
+  <li>Pick it below (or type the name) and enter the password.</li>
+  <li>Switch your phone back to normal and open the address shown on the round screen.</li>
+</ol>
+
+<div class="card">
+  <h2>Networks nearby <button class="btn sm" id="rescan" type="button">Rescan</button></h2>
+  <div id="nets"><p>Scanning…</p></div>
+</div>
+
+<div class="card">
+  <h2>Network</h2>
+  <form id="f" autocomplete="off">
+    <input id="ssid" class="field" maxlength="32" placeholder="Hotspot / Wi-Fi name" autocapitalize="none" autocorrect="off">
+    <input id="pass" class="field" type="password" maxlength="64" placeholder="Password (blank if open)">
+    <button class="btn" id="save" type="submit">Save and connect</button>
+  </form>
+  <div class="msg" id="msg"></div>
+</div>
+
+<div class="card">
+  <h2>Saved on the device</h2>
+  <div id="saved"><p>–</p></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+function msg(t, c) { $('msg').textContent = t; $('msg').className = 'msg' + (c ? ' ' + c : ''); }
+async function j(url, opts) { const r = await fetch(url, opts); return r.json(); }
+function bars(rssi) { return rssi > -55 ? '▂▄▆█' : rssi > -67 ? '▂▄▆' : rssi > -78 ? '▂▄' : '▂'; }
+
+async function scan(refresh) {
+  try {
+    const r = await j('/api/scan' + (refresh ? '?refresh=1' : ''));
+    if (r.scanning) { setTimeout(() => scan(false), 1500); return; }
+    const box = $('nets'); box.textContent = '';
+    if (!r.networks.length) { box.innerHTML = '<p>No networks found. Is the hotspot on?</p>'; return; }
+    r.networks.sort((a, b) => b.rssi - a.rssi).forEach(n => {
+      const b = document.createElement('button'); b.type = 'button';
+      const s = document.createElement('span'); s.textContent = n.ssid;
+      const m = document.createElement('small'); m.textContent = (n.open ? 'open · ' : '🔒 ') + bars(n.rssi);
+      b.append(s, m); b.onclick = () => { $('ssid').value = n.ssid; $('pass').focus(); };
+      box.append(b);
+    });
+  } catch (e) { setTimeout(() => scan(false), 3000); }
+}
+$('rescan').onclick = () => { $('nets').innerHTML = '<p>Scanning…</p>'; fetch('/api/scan?refresh=1').then(() => setTimeout(() => scan(false), 2500)); };
+
+async function loadSaved() {
+  try {
+    const w = await j('/api/wifi'); const box = $('saved'); box.textContent = '';
+    if (!w.saved.length) { box.innerHTML = '<p>None yet.</p>'; return; }
+    w.saved.forEach(s => { const p = document.createElement('p'); p.textContent = '• ' + s; box.append(p); });
+  } catch (e) {}
+}
+
+let watching = false;
+async function watch(started) {
+  try {
+    const w = await j('/api/wifi');
+    if (w.connected && w.staIp) {
+      msg(`Connected! The device's address is ${w.staIp}. Switch your phone to the hotspot / normal data and open http://${w.staIp}/ (or scan the QR code on the round screen).`, 'good');
+      $('save').disabled = false; watching = false; loadSaved(); return;
+    }
+    if (!w.joining && Date.now() - started > 3000) {
+      msg(w.msg || 'Could not connect. Check the name and password, and that the hotspot is 2.4 GHz.', 'err');
+      $('save').disabled = false; watching = false; return;
+    }
+  } catch (e) {
+    msg('Your phone left the setup network — usually that means the device switched channel to join your hotspot. Check the round screen: if it shows an IP address, setup worked.', '');
+  }
+  setTimeout(() => watch(started), 1500);
+}
+
+$('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  const ssid = $('ssid').value.trim(), pass = $('pass').value;
+  if (!ssid) { msg('Enter the hotspot name.', 'err'); return; }
+  if (pass && pass.length < 8) { msg('Wi-Fi passwords are at least 8 characters.', 'err'); return; }
+  $('save').disabled = true; msg('Saving and connecting… (up to 20 s)');
+  try {
+    const r = await j('/api/wifi', { method: 'POST', body: new URLSearchParams({ ssid, pass }) });
+    if (!r.ok) throw new Error(r.error || 'Could not save');
+    if (!watching) { watching = true; watch(Date.now()); }
+  } catch (err) { msg(err.message, 'err'); $('save').disabled = false; }
+});
+scan(false); loadSaved();
+</script>
+</body>
+</html>

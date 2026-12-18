@@ -1,0 +1,47 @@
+#pragma once
+// =====================================================================
+//  Bike GPS Navigator – hardware & build configuration
+//  Board : ESP32-C3 Super Mini
+//  GPS   : u-blox NEO-6M V2 (GPS TX -> GPIO5, GPS RX <- GPIO6)
+//  LCD   : 1.28" round GC9A01 240x240 (SPI)
+// =====================================================================
+
+#define FW_VERSION "2.0.0"
+
+// ---------------- GPS ----------------
+#define GPS_RX_PIN 5          // ESP RX  <- GPS TX
+#define GPS_TX_PIN 6          // ESP TX  -> GPS RX
+#define GPS_FAST_BAUD 38400   // firmware switches the module to this for 5 Hz
+#define GPS_DEFAULT_BAUD 9600 // NEO-6M factory default
+
+// ---------------- Display (GC9A01) ----------------
+#define TFT_SCL 0
+#define TFT_SDA 1
+#define TFT_DC  2
+#define TFT_CS  3
+#define TFT_RST 4
+
+// ---------------- Button ----------------
+// The Super Mini's on-board BOOT button (GPIO9) is used as the only button.
+//   short press  : next screen (Nav -> Overview -> Dashboard -> Connect)
+//   hold 1 s     : change map zoom (Auto -> 80 m -> 150 m -> ... )
+//   hold 6 s     : start Wi-Fi setup hotspot
+#define BUTTON_PIN 9
+
+// ---------------- Wi-Fi ----------------
+#define HOSTNAME        "bikegps"     // http://bikegps.local
+#define AP_SSID_PREFIX  "BikeGPS-"    // setup hotspot: BikeGPS-XXXX
+#define MAX_SAVED_WIFI  3
+// Many ESP32-C3 Super Mini boards have a badly tuned antenna and fail to
+// associate at full power. 8.5 dBm is plenty for a phone on the handlebar.
+#define WIFI_TX_POWER   WIFI_POWER_8_5dBm
+#define SETUP_AP_TIMEOUT_MS (5UL * 60UL * 1000UL) // leave setup after 5 min if networks are saved
+
+// ---------------- Route limits (must match web/index.html LIMITS) ----------------
+#define MAX_ROUTE_POINTS 1500
+#define MAX_ROUTE_STEPS  200
+#define MAX_ROAD_POINTS  4500
+#define MAX_ROAD_WAYS    1200
+
+#define ROUTE_FILE "/route.txt"
+#define ROUTE_TMP  "/route.tmp"

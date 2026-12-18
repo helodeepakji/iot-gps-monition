@@ -1,0 +1,540 @@
+#include "net.h"
+#include "config.h"
+#include "app.h"
+#include "gps.h"
+#include "web_assets.h"
+#include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <ESPmDNS.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include <stdarg.h>
+
+NetStatus netStatus;
+
+static WebServer server(80);
+static DNSServer dns;
+static Preferences wprefs;
+
+static char savedSsid[MAX_SAVED_WIFI][33];
+static char savedPass[MAX_SAVED_WIFI][65];
+
+static uint8_t tryIndex = 0;
+static uint32_t tryStart = 0;
+static bool mdnsUp = false;
+static uint32_t setupStart = 0;
+static bool joinPending = false;      // trying new credentials while in setup
+static uint32_t joinStart = 0;
+static uint32_t joinedAt = 0;
+static bool uploadOk = false;
+static size_t uploadBytes = 0;
+static File uploadFile;
+
+static const IPAddress AP_IP(192, 168, 4, 1);
+
+// ------------------------------------------------------------ JSON helper
+struct JBuf {
+  char *b; size_t cap; size_t len = 0;
+  JBuf(char *buf, size_t c) : b(buf), cap(c) { b[0] = 0; }
+  void add(const char *fmt, ...) {
+    if (len >= cap - 1) return;
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(b + len, cap - len, fmt, ap);
+    va_end(ap);
+    if (n > 0) len = (len + n < cap - 1) ? len + n : cap - 1;
+  }
+  void str(const char *s) { // quoted + escaped
+    add("\"");
+    for (; *s && len < cap - 8; s++) {
+      unsigned char c = (unsigned char)*s;
+      if (c == '"' || c == '\\') { b[len++] = '\\'; b[len++] = c; }
+      else if (c < 0x20) { len += snprintf(b + len, cap - len, "\\u%04x", c); }
+      else b[len++] = c;
+    }
+    b[len] = 0;
+    add("\"");
+  }
+};
+
+static char jsonBuf[2048];
+
+static void sendJson(int code, const char *body) {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(code, "application/json", body);
+}
+
+static void sendGz(const uint8_t *data, size_t len, const char *type) {
+  server.sendHeader("Content-Encoding", "gzip");
+  server.sendHeader("Cache-Control", "no-cache");
+  server.setContentLength(len);
+  server.send(200, type, "");
+  // send in chunks so a slow phone connection doesn't stall the GPS loop for long
+  size_t off = 0;
+  while (off < len) {
+    size_t n = len - off > 4096 ? 4096 : len - off;
+    server.sendContent((const char *)data + off, n);
+    off += n;
+  }
+}
+
+// ------------------------------------------------------------ saved networks
+static void loadSaved() {
+  netStatus.savedCount = 0;
+  for (int i = 0; i < MAX_SAVED_WIFI; i++) {
+    char k[4] = {'s', (char)('0' + i), 0};
+    char kp[4] = {'p', (char)('0' + i), 0};
+    String s = wprefs.getString(k, "");
+    String p = wprefs.getString(kp, "");
+    if (s.length()) {
+      snprintf(savedSsid[netStatus.savedCount], 33, "%s", s.c_str());
+      snprintf(savedPass[netStatus.savedCount], 65, "%s", p.c_str());
+      netStatus.savedCount++;
+    }
+  }
+}
+
+static void storeSaved() {
+  for (int i = 0; i < MAX_SAVED_WIFI; i++) {
+    char k[4] = {'s', (char)('0' + i), 0};
+    char kp[4] = {'p', (char)('0' + i), 0};
+    if (i < netStatus.savedCount) { wprefs.putString(k, savedSsid[i]); wprefs.putString(kp, savedPass[i]); }
+    else { wprefs.remove(k); wprefs.remove(kp); }
+  }
+}
+
+static void setMsg(const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(netStatus.message, sizeof(netStatus.message), fmt, ap);
+  va_end(ap);
+  Serial.printf("[WIFI] %s\n", netStatus.message);
+}
+
+bool netAddWifi(const char *ssid, const char *pass) {
+  if (!ssid || !*ssid || strlen(ssid) > 32 || strlen(pass) > 64) return false;
+  // remove existing entry with same name, then insert at the front (highest priority)
+  int n = netStatus.savedCount;
+  for (int i = 0; i < n; i++) {
+    if (strcmp(savedSsid[i], ssid) == 0) {
+      for (int j = i; j < n - 1; j++) { strcpy(savedSsid[j], savedSsid[j + 1]); strcpy(savedPass[j], savedPass[j + 1]); }
+      n--; break;
+    }
+  }
+  if (n >= MAX_SAVED_WIFI) n = MAX_SAVED_WIFI - 1;
+  for (int j = n; j > 0; j--) { strcpy(savedSsid[j], savedSsid[j - 1]); strcpy(savedPass[j], savedPass[j - 1]); }
+  snprintf(savedSsid[0], 33, "%s", ssid);
+  snprintf(savedPass[0], 65, "%s", pass);
+  netStatus.savedCount = n + 1;
+  storeSaved();
+  setMsg("Saved network %s", ssid);
+  tryIndex = 0;
+  if (netStatus.mode == NET_SETUP_AP) {
+    // keep the hotspot up while we test the new credentials
+    WiFi.disconnect(false);
+    WiFi.begin(savedSsid[0], savedPass[0]);
+    joinPending = true; joinStart = millis();
+    snprintf(netStatus.ssid, sizeof(netStatus.ssid), "%s", ssid);
+    setMsg("Trying %s ...", ssid);
+  } else if (netStatus.mode != NET_CONNECTED) {
+    tryStart = 0; // retry immediately with the new network first
+  }
+  return true;
+}
+
+void netForgetAll() {
+  netStatus.savedCount = 0;
+  storeSaved();
+  setMsg("All saved networks removed");
+  WiFi.disconnect(false);
+  netStartSetup();
+}
+
+static bool forgetOne(const char *ssid) {
+  int n = netStatus.savedCount;
+  for (int i = 0; i < n; i++) {
+    if (strcmp(savedSsid[i], ssid) == 0) {
+      for (int j = i; j < n - 1; j++) { strcpy(savedSsid[j], savedSsid[j + 1]); strcpy(savedPass[j], savedPass[j + 1]); }
+      netStatus.savedCount--;
+      storeSaved();
+      setMsg("Removed %s", ssid);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool netPhoneActive() { return netStatus.lastPhoneMs && millis() - netStatus.lastPhoneMs < 6000; }
+
+void netPrintIp() {
+  if (netStatus.mode == NET_CONNECTED) Serial.printf("[IP] http://%s/\n", netStatus.ip);
+  else if (netStatus.mode == NET_SETUP_AP) Serial.printf("[WIFI] Setup hotspot %s (password %s) -> http://192.168.4.1/\n", netStatus.apSsid, netStatus.apPass);
+  else Serial.println("[WIFI] Not connected");
+}
+
+// ------------------------------------------------------------ modes
+static void startMdns() {
+  if (mdnsUp) return;
+  if (MDNS.begin(HOSTNAME)) { MDNS.addService("http", "tcp", 80); mdnsUp = true; }
+}
+static void stopMdns() { if (mdnsUp) { MDNS.end(); mdnsUp = false; } }
+
+void netStartSetup() {
+  stopMdns();
+  joinPending = false;
+  WiFi.disconnect(false);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAPConfig(AP_IP, AP_IP, IPAddress(255, 255, 255, 0));
+  WiFi.softAP(netStatus.apSsid, netStatus.apPass);
+  WiFi.setTxPower(WIFI_TX_POWER);
+  dns.setErrorReplyCode(DNSReplyCode::NoError);
+  dns.start(53, "*", AP_IP);
+  netStatus.mode = NET_SETUP_AP;
+  netStatus.ip[0] = 0;
+  setupStart = millis();
+  app.view = VIEW_CONNECT;
+  setMsg("Setup hotspot %s started", netStatus.apSsid);
+  WiFi.scanNetworks(true); // pre-scan so the page has a list quickly
+}
+
+static void leaveSetup() {
+  dns.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_TX_POWER);
+  joinPending = false;
+  if (WiFi.status() == WL_CONNECTED) {
+    netStatus.mode = NET_CONNECTED;
+  } else {
+    netStatus.mode = NET_CONNECTING;
+    tryStart = 0;
+  }
+  if (app.view == VIEW_CONNECT) app.view = VIEW_NAV;
+}
+
+static void onConnected() {
+  netStatus.mode = NET_CONNECTED;
+  snprintf(netStatus.ip, sizeof(netStatus.ip), "%s", WiFi.localIP().toString().c_str());
+  snprintf(netStatus.ssid, sizeof(netStatus.ssid), "%s", WiFi.SSID().c_str());
+  startMdns();
+  setMsg("Connected to %s", netStatus.ssid);
+  netPrintIp();
+  char t[48];
+  snprintf(t, sizeof(t), "Wi-Fi %s", netStatus.ip);
+  appToast(t, 0x2E8A, 4000);
+}
+
+// ------------------------------------------------------------ HTTP handlers
+static bool isCaptiveRequest() {
+  if (netStatus.mode != NET_SETUP_AP) return false;
+  String host = server.hostHeader();
+  return host.length() && host != AP_IP.toString() && host != String(HOSTNAME) + ".local";
+}
+
+static void redirectToPortal() {
+  server.sendHeader("Location", String("http://") + AP_IP.toString() + "/", true);
+  server.send(302, "text/plain", "");
+}
+
+static void handleRoot() {
+  if (isCaptiveRequest()) { redirectToPortal(); return; }
+  if (netStatus.mode == NET_SETUP_AP) sendGz(SETUP_HTML_GZ, SETUP_HTML_GZ_LEN, "text/html");
+  else sendGz(INDEX_HTML_GZ, INDEX_HTML_GZ_LEN, "text/html");
+}
+
+static void buildStatus(JBuf &j) {
+  const GpsData &g = gpsData;
+  j.add("{\"fw\":\"%s\",\"up\":%lu,\"heap\":%u,", FW_VERSION, (unsigned long)(millis() / 1000), (unsigned)ESP.getFreeHeap());
+  j.add("\"gps\":{\"fix\":%s,\"lat\":%.7f,\"lng\":%.7f,\"spd\":%.1f,\"crs\":%.1f,\"crsOk\":%s,\"alt\":%.0f,\"hdop\":%.1f,\"sats\":%d,\"view\":%d,\"chars\":%lu,\"baud\":%lu,\"hz\":%u",
+        g.fix ? "true" : "false", g.lat, g.lon, g.speedKmh, app.heading, g.courseOk ? "true" : "false", g.alt, g.hdop, g.sats, g.inView,
+        (unsigned long)g.chars, (unsigned long)g.baud, g.rateHz);
+  if (g.timeOk) j.add(",\"utc\":\"%04d-%02d-%02dT%02d:%02d:%02dZ\"", g.year, g.month, g.day, g.hour, g.minute, g.second);
+  j.add("},");
+  if (app.hasLast) j.add("\"last\":[%.7f,%.7f],", app.lastLat, app.lastLon);
+  j.add("\"nav\":{\"route\":%s", route.loaded ? "true" : "false");
+  if (route.loaded) {
+    j.add(",\"id\":%lu,\"dest\":", (unsigned long)route.id);
+    j.str(route.destName);
+    j.add(",\"dlat\":%.7f,\"dlng\":%.7f,\"total\":%.0f,\"profile\":", route.destLat, route.destLon, route.total);
+    j.str(route.profile);
+    j.add(",\"snap\":%s,\"rem\":%.0f,\"eta\":%.0f,\"prog\":%.0f,\"off\":%s,\"arr\":%s,\"dist\":%.0f",
+          nav.snapped ? "true" : "false", nav.snapped ? nav.remaining : route.total, nav.etaSeconds(route), nav.progress,
+          nav.offRoute ? "true" : "false", nav.arrived ? "true" : "false", nav.dist);
+    if (nav.nextStep >= 0) {
+      const NavStep &s = route.steps[nav.nextStep];
+      j.add(",\"next\":{\"kind\":%u,\"ang\":%d,\"exit\":%u,\"dist\":%.0f,\"name\":", s.kind, s.angle, s.exitNo, nav.nextDist);
+      j.str(s.name);
+      j.add("}");
+    }
+  }
+  j.add("},\"trip\":{\"dist\":%.0f,\"mov\":%lu,\"max\":%.1f},", trip.distM, (unsigned long)trip.movingS, trip.maxKmh);
+  j.add("\"ui\":{\"view\":%u,\"zoom\":%u,\"tz\":%d},", app.view, app.zoom, app.tzMin);
+  j.add("\"net\":{\"mode\":%u,\"ssid\":", netStatus.mode);
+  j.str(netStatus.ssid);
+  j.add(",\"ip\":\"%s\",\"rssi\":%d,\"msg\":", netStatus.ip, netStatus.mode == NET_CONNECTED ? (int)WiFi.RSSI() : 0);
+  j.str(netStatus.message);
+  j.add("}}");
+}
+
+static void handleStatus() {
+  netStatus.lastPhoneMs = millis();
+  JBuf j(jsonBuf, sizeof(jsonBuf));
+  buildStatus(j);
+  sendJson(200, jsonBuf);
+}
+
+static void handleRouteUpload() {
+  HTTPUpload &up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    uploadOk = true; uploadBytes = 0;
+    uploadFile = LittleFS.open(ROUTE_TMP, "w");
+    if (!uploadFile) uploadOk = false;
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    uploadBytes += up.currentSize;
+    if (uploadBytes > 300000) uploadOk = false; // sanity limit
+    if (uploadOk && uploadFile.write(up.buf, up.currentSize) != up.currentSize) uploadOk = false;
+  } else if (up.status == UPLOAD_FILE_END || up.status == UPLOAD_FILE_ABORTED) {
+    if (uploadFile) uploadFile.close();
+    if (up.status == UPLOAD_FILE_ABORTED) uploadOk = false;
+  }
+}
+
+static void handleRouteDone() {
+  netStatus.lastPhoneMs = millis();
+  if (!uploadOk || uploadBytes == 0) {
+    LittleFS.remove(ROUTE_TMP);
+    sendJson(400, "{\"ok\":false,\"error\":\"upload failed (storage full or too large)\"}");
+    return;
+  }
+  char err[48];
+  uint32_t t0 = millis();
+  if (appLoadRouteFile(ROUTE_TMP, err, sizeof(err))) {
+    LittleFS.remove(ROUTE_FILE);
+    LittleFS.rename(ROUTE_TMP, ROUTE_FILE);
+    if (gpsData.fix) nav.update(route, gpsData.lat, gpsData.lon);
+    app.view = VIEW_NAV;
+    appToast("Route received", 0x2E8A, 2500);
+    Serial.printf("[NAV] new route to '%s': %.1f km, %u pts, %u steps, %u road pts (%lu ms, heap %u)\n",
+                  route.destName, route.total / 1000.0f, route.np, route.ns, route.nr,
+                  (unsigned long)(millis() - t0), (unsigned)ESP.getFreeHeap());
+    JBuf j(jsonBuf, sizeof(jsonBuf));
+    j.add("{\"ok\":true,\"id\":%lu,\"points\":%u,\"steps\":%u,\"roads\":%u,\"ways\":%u,\"heap\":%u}",
+          (unsigned long)route.id, route.np, route.ns, route.nr, route.nw, (unsigned)ESP.getFreeHeap());
+    sendJson(200, jsonBuf);
+  } else {
+    LittleFS.remove(ROUTE_TMP);
+    char err2[48];
+    if (LittleFS.exists(ROUTE_FILE)) appLoadRouteFile(ROUTE_FILE, err2, sizeof(err2)); // keep the old route
+    JBuf j(jsonBuf, sizeof(jsonBuf));
+    j.add("{\"ok\":false,\"error\":");
+    j.str(err);
+    j.add("}");
+    sendJson(400, jsonBuf);
+  }
+}
+
+static void handleRouteGet() {
+  if (!route.loaded || !LittleFS.exists(ROUTE_FILE)) { server.send(404, "text/plain", "no route"); return; }
+  File f = LittleFS.open(ROUTE_FILE, "r");
+  server.sendHeader("Cache-Control", "no-store");
+  server.streamFile(f, "text/plain");
+  f.close();
+}
+
+static void handleRouteClear() {
+  appClearRoute();
+  appToast("Navigation ended", 0, 2000);
+  sendJson(200, "{\"ok\":true}");
+}
+
+static void handleTrail() {
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/json", "");
+  char b[40];
+  server.sendContent("[");
+  for (uint16_t i = 0; i < trail.count; i++) {
+    double la, lo;
+    trail.get(i, la, lo);
+    int n = snprintf(b, sizeof(b), "%s[%.6f,%.6f]", i ? "," : "", la, lo);
+    server.sendContent(b, n);
+  }
+  server.sendContent("]");
+  server.sendContent("");
+}
+
+static void handleCmd() {
+  bool save = false;
+  if (server.hasArg("view")) { int v = server.arg("view").toInt(); if (v >= 0 && v < VIEW_COUNT) { app.view = v; save = true; } }
+  if (server.hasArg("zoom")) { int z = server.arg("zoom").toInt(); if (z >= 0 && z < ZOOM_COUNT) { app.zoom = z; save = true; } }
+  if (server.hasArg("tz")) { int tz = server.arg("tz").toInt(); if (tz >= -720 && tz <= 840) { app.tzMin = tz; save = true; } }
+  if (server.hasArg("tripreset")) { appResetTrip(); appToast("Trip reset", 0, 2000); }
+  if (server.hasArg("toast")) appToast(server.arg("toast").c_str(), 0, 3000);
+  if (save) appSaveUi();
+  sendJson(200, "{\"ok\":true}");
+}
+
+static void handleWifiGet() {
+  JBuf j(jsonBuf, sizeof(jsonBuf));
+  j.add("{\"mode\":%u,\"ssid\":", netStatus.mode);
+  j.str(netStatus.ssid);
+  j.add(",\"ip\":\"%s\",\"joining\":%s,\"connected\":%s,\"msg\":", netStatus.ip, joinPending ? "true" : "false",
+        WiFi.status() == WL_CONNECTED ? "true" : "false");
+  j.str(netStatus.message);
+  if (WiFi.status() == WL_CONNECTED) j.add(",\"staIp\":\"%s\"", WiFi.localIP().toString().c_str());
+  j.add(",\"saved\":[");
+  for (int i = 0; i < netStatus.savedCount; i++) { if (i) j.add(","); j.str(savedSsid[i]); }
+  j.add("]}");
+  sendJson(200, jsonBuf);
+}
+
+static void handleWifiAdd() {
+  String ssid = server.arg("ssid"), pass = server.arg("pass");
+  ssid.trim();
+  if (!ssid.length() || ssid.length() > 32) { sendJson(400, "{\"ok\":false,\"error\":\"Enter the network name\"}"); return; }
+  if (pass.length() && (pass.length() < 8 || pass.length() > 64)) { sendJson(400, "{\"ok\":false,\"error\":\"Password must be 8-64 characters\"}"); return; }
+  netAddWifi(ssid.c_str(), pass.c_str());
+  sendJson(200, "{\"ok\":true}");
+}
+
+static void handleWifiForget() {
+  if (server.hasArg("all")) { sendJson(200, "{\"ok\":true}"); delay(50); netForgetAll(); return; }
+  bool ok = forgetOne(server.arg("ssid").c_str());
+  sendJson(ok ? 200 : 404, ok ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+static void handleScan() {
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_FAILED) { WiFi.scanNetworks(true); sendJson(200, "{\"scanning\":true}"); return; }
+  if (n == WIFI_SCAN_RUNNING) { sendJson(200, "{\"scanning\":true}"); return; }
+  JBuf j(jsonBuf, sizeof(jsonBuf));
+  j.add("{\"scanning\":false,\"networks\":[");
+  int shown = 0;
+  for (int i = 0; i < n && shown < 20; i++) {
+    String s = WiFi.SSID(i);
+    if (!s.length()) continue;
+    bool dup = false;
+    for (int k = 0; k < i; k++) if (WiFi.SSID(k) == s) { dup = true; break; }
+    if (dup) continue;
+    if (shown++) j.add(",");
+    j.add("{\"ssid\":");
+    j.str(s.c_str());
+    j.add(",\"rssi\":%d,\"open\":%s}", (int)WiFi.RSSI(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "true" : "false");
+  }
+  j.add("]}");
+  WiFi.scanDelete();
+  if (server.hasArg("refresh")) WiFi.scanNetworks(true);
+  sendJson(200, jsonBuf);
+}
+
+static void handleNotFound() {
+  if (netStatus.mode == NET_SETUP_AP) { redirectToPortal(); return; }
+  server.send(404, "text/plain", "Not found");
+}
+
+// ------------------------------------------------------------ public
+void netBegin() {
+  wprefs.begin("wifi", false);
+  loadSaved();
+
+  uint64_t mac = ESP.getEfuseMac();
+  uint32_t lo = (uint32_t)(mac >> 24);
+  snprintf(netStatus.apSsid, sizeof(netStatus.apSsid), "%s%04X", AP_SSID_PREFIX, (unsigned)((mac >> 32) & 0xFFFF));
+  // per-device hotspot password, shown on the round display
+  uint32_t h = lo * 2654435761UL ^ 0x5bd1e995UL;
+  snprintf(netStatus.apPass, sizeof(netStatus.apPass), "%08lx", (unsigned long)h);
+
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(HOSTNAME);
+  WiFi.setTxPower(WIFI_TX_POWER);
+  WiFi.setSleep(true); // modem sleep: saves battery, still responsive
+
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/setup", HTTP_GET, []() { sendGz(SETUP_HTML_GZ, SETUP_HTML_GZ_LEN, "text/html"); });
+  server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/route", HTTP_POST, handleRouteDone, handleRouteUpload);
+  server.on("/api/route", HTTP_GET, handleRouteGet);
+  server.on("/api/route/clear", HTTP_POST, handleRouteClear);
+  server.on("/api/trail", HTTP_GET, handleTrail);
+  server.on("/api/cmd", HTTP_POST, handleCmd);
+  server.on("/api/wifi", HTTP_GET, handleWifiGet);
+  server.on("/api/wifi", HTTP_POST, handleWifiAdd);
+  server.on("/api/wifi/forget", HTTP_POST, handleWifiForget);
+  server.on("/api/scan", HTTP_GET, handleScan);
+  // captive-portal probes (Android, iOS, Windows)
+  const char *probes[] = {"/generate_204", "/gen_204", "/hotspot-detect.html", "/library/test/success.html",
+                          "/connecttest.txt", "/ncsi.txt", "/redirect", "/canonical.html", "/success.txt"};
+  for (const char *p : probes) server.on(p, HTTP_GET, []() {
+      if (netStatus.mode == NET_SETUP_AP) redirectToPortal();
+      else server.send(204, "text/plain", "");
+    });
+  server.onNotFound(handleNotFound);
+  server.begin();
+
+  if (netStatus.savedCount == 0) {
+    netStartSetup();
+  } else {
+    netStatus.mode = NET_CONNECTING;
+    tryIndex = 0; tryStart = 0;
+  }
+}
+
+void netLoop() {
+  server.handleClient();
+  uint32_t now = millis();
+
+  if (netStatus.mode == NET_SETUP_AP) {
+    dns.processNextRequest();
+    if (joinPending) {
+      if (WiFi.status() == WL_CONNECTED) {
+        if (!joinedAt) {
+          joinedAt = now;
+          snprintf(netStatus.ip, sizeof(netStatus.ip), "%s", WiFi.localIP().toString().c_str());
+          setMsg("Connected to %s (%s)", netStatus.ssid, netStatus.ip);
+        }
+        if (now - joinedAt > 12000) { // give the setup page time to show the result
+          joinedAt = 0;
+          leaveSetup();
+          onConnected();
+          app.view = VIEW_CONNECT; // show the QR code with the app address
+        }
+      } else if (now - joinStart > 20000) {
+        joinPending = false; joinedAt = 0;
+        WiFi.disconnect(false);
+        setMsg("Could not join %s. Check name/password and 2.4 GHz.", netStatus.ssid);
+        appToast("Wi-Fi join failed", 0xF8A0, 4000);
+      }
+    } else if (netStatus.savedCount > 0 && now - setupStart > SETUP_AP_TIMEOUT_MS && WiFi.softAPgetStationNum() == 0) {
+      setMsg("Setup timed out, back to saved networks");
+      leaveSetup();
+    }
+    return;
+  }
+
+  if (netStatus.mode == NET_CONNECTED) {
+    if (WiFi.status() != WL_CONNECTED) {
+      stopMdns();
+      netStatus.mode = NET_CONNECTING;
+      netStatus.ip[0] = 0;
+      setMsg("Wi-Fi lost, reconnecting");
+      tryStart = 0;
+    }
+    return;
+  }
+
+  if (netStatus.mode == NET_CONNECTING) {
+    if (WiFi.status() == WL_CONNECTED) { onConnected(); return; }
+    if (netStatus.savedCount == 0) { netStartSetup(); return; }
+    wl_status_t st = WiFi.status();
+    bool failedFast = (st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED) && now - tryStart > 4000;
+    if (tryStart == 0 || now - tryStart > 12000 || failedFast) {
+      if (tryStart != 0) tryIndex = (tryIndex + 1) % netStatus.savedCount;
+      if (tryIndex >= netStatus.savedCount) tryIndex = 0;
+      snprintf(netStatus.ssid, sizeof(netStatus.ssid), "%s", savedSsid[tryIndex]);
+      WiFi.disconnect(false);
+      WiFi.begin(savedSsid[tryIndex], savedPass[tryIndex]);
+      tryStart = now ? now : 1;
+      setMsg("Trying %s", netStatus.ssid);
+    }
+  }
+}
