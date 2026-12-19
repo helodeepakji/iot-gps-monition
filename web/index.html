@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Bike GPS</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'">
 <style>
 :root{--bg:#0b0f14;--panel:#131920;--panel2:#1b232c;--line:#28323e;--text:#eef2f6;--muted:#8d9aa8;--go:#2fd27a;--warn:#f5b041;--bad:#ff6363;--route:#2f80ff}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -84,6 +84,36 @@ button{cursor:pointer}
 .me.moving .dir{display:block}
 .pin{width:22px;height:22px;border-radius:50% 50% 50% 0;background:#e5484d;border:3px solid #fff;transform:rotate(-45deg);box-shadow:0 2px 8px rgba(0,0,0,.4)}
 .leaflet-popup-content button{margin-top:6px}
+.layers{position:absolute;left:10px;top:10px;z-index:600;display:flex;gap:2px;background:rgba(19,25,32,.88);border-radius:12px;padding:3px;box-shadow:0 4px 14px rgba(0,0,0,.3)}
+.layers button{border:0;background:none;color:#c9d3dd;font-size:12px;font-weight:700;padding:7px 9px;border-radius:9px}
+.layers button.on{background:#fff;color:#1b232c}
+#pickPin{position:absolute;left:50%;top:50%;z-index:550;pointer-events:none;display:none;margin:-34px 0 0 -14px}
+#pickPin div{width:28px;height:28px;border-radius:50% 50% 50% 0;background:#e5484d;border:3px solid #fff;transform:rotate(-45deg);box-shadow:0 3px 10px rgba(0,0,0,.45)}
+#pickPin::after{content:"";position:absolute;left:11px;top:36px;width:6px;height:6px;border-radius:50%;background:rgba(0,0,0,.45)}
+#pickBar{position:absolute;left:10px;right:10px;bottom:10px;z-index:650;display:none;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px 12px;box-shadow:0 6px 20px rgba(0,0,0,.4)}
+#pickLabel{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pickCoords{font-size:12px;color:var(--muted);margin-top:2px}
+.picking #pickPin,.picking #pickBar{display:block}
+.picking #recenter,.picking #fitBtn{display:none!important}
+.tools{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.tools .btn{flex:1}
+.hint{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.45}
+#results button{display:flex;align-items:center;gap:10px}
+#results .num{flex:none;width:22px;height:22px;border-radius:50%;background:#e5484d;color:#fff;font-size:12px;font-weight:800;display:grid;place-items:center}
+#results .txt{flex:1;min-width:0}
+#results .show{flex:none;border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:12px;color:var(--muted)}
+.rpin{width:24px;height:24px;border-radius:50% 50% 50% 0;background:#e5484d;border:2px solid #fff;transform:rotate(-45deg);box-shadow:0 2px 6px rgba(0,0,0,.4);display:grid;place-items:center}
+.rpin b{transform:rotate(45deg);color:#fff;font-size:11px}
+.themes{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.themes button{border:0;background:none;padding:2px 0;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11px;font-weight:700;color:var(--muted)}
+.themes .disc{width:40px;height:40px;border-radius:50%;position:relative;overflow:hidden;box-shadow:0 0 0 2px var(--line)}
+.themes .disc i{position:absolute;display:block}
+.themes .disc .r1{left:-10%;right:-10%;top:58%;height:5px;transform:rotate(-18deg)}
+.themes .disc .r2{top:-10%;bottom:-10%;left:30%;width:4px;transform:rotate(12deg)}
+.themes .disc .rt{left:48%;top:20%;bottom:-10%;width:6px;border-radius:3px;transform:rotate(-8deg)}
+.themes .disc .half{inset:0;left:50%}
+.themes button.on{color:var(--text)}
+.themes button.on .disc{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--go)}
 @media (max-width:860px){.layout{grid-template-columns:1fr;grid-template-rows:56vh auto;height:auto}.side{border-left:0;border-top:1px solid var(--line)}}
 </style>
 </head>
@@ -105,6 +135,18 @@ button{cursor:pointer}
     <div class="mapwrap">
       <div id="map"></div>
       <div id="mapMsg"><div><b style="color:var(--text)">Map could not load</b><br>The phone needs mobile data for maps and routes.<br>Status and device controls still work.</div></div>
+      <div class="layers" id="layers">
+        <button type="button" data-l="google">Google</button>
+        <button type="button" data-l="satellite">Satellite</button>
+        <button type="button" data-l="streets">OSM</button>
+        <button type="button" data-l="dark">Dark</button>
+      </div>
+      <div id="pickPin"><div></div></div>
+      <div id="pickBar">
+        <div id="pickLabel">Move the map to the destination</div>
+        <div id="pickCoords">–</div>
+        <div class="row"><button class="btn" id="pickGo" type="button" style="flex:1">Navigate here</button><button class="btn alt" id="pickCancel" type="button">Cancel</button></div>
+      </div>
       <button class="fab" id="fitBtn" title="Show whole route">⤢</button>
       <button class="fab" id="recenter" title="Follow the bike">◎</button>
     </div>
@@ -124,10 +166,15 @@ button{cursor:pointer}
     <div class="sec">
       <h3>Where to?</h3>
       <form id="searchForm" class="row" style="margin-top:0" autocomplete="off">
-        <input id="q" class="field" type="search" placeholder="Place, address or lat,lng" enterkeyhint="search">
+        <input id="q" class="field" type="search" placeholder="Place, lat,lng or Google Maps link" enterkeyhint="search">
         <button class="btn" id="goBtn" type="submit">Search</button>
       </form>
       <div id="results"></div>
+      <div class="tools">
+        <button class="btn alt sm" id="pickBtn" type="button">📍 Pick on map</button>
+        <button class="btn alt sm" id="gmapsBtn" type="button">Find in Google Maps ↗</button>
+      </div>
+      <div class="hint">Place not found? Open it in Google Maps, tap <b>Share → Copy link</b> (or copy the coordinates) and paste it in the box above.</div>
       <div class="recent" id="recent"></div>
       <div class="row" style="margin-top:12px">
         <div class="seg" id="profile" style="flex:1">
@@ -135,14 +182,16 @@ button{cursor:pointer}
           <button type="button" data-p="bike">🚲 Bicycle</button>
         </div>
       </div>
-      <label class="check"><input type="checkbox" id="streets" checked> Send street map to the device</label>
+      <label class="check"><input type="checkbox" id="streets" checked> Send map to the device (streets, parks, water, buildings)</label>
       <label class="check"><input type="checkbox" id="autoReroute" checked> Re-route automatically when off route</label>
       <div class="bar" id="bar"><i></i></div>
-      <div class="msg" id="msg">Search, pick a recent place, or long-press the map.</div>
+      <div class="msg" id="msg">Search, paste a Google Maps link, pick on the map, or tap a recent place.</div>
     </div>
 
     <div class="sec">
       <h3>Round display</h3>
+      <div class="themes" id="themes"></div>
+      <div class="msg" id="themeMsg" style="margin:4px 0 10px"></div>
       <div class="seg" id="views">
         <button type="button" data-v="0">Map</button>
         <button type="button" data-v="1">Overview</button>
@@ -179,14 +228,17 @@ button{cursor:pointer}
   </div>
 </div>
 
+<!-- Leaflet (free, no API key). If one CDN is blocked on the mobile network, try the next. -->
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>window.L || document.write('<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"><\/script>');</script>
+<script>window.L || document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"><\/script>');</script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
 
 // pure functions below are also used by test/host/encode_test.js
 // ==ENCODER-START==
-const LIMITS = { routePts: 1500, steps: 200, roadPts: 4500, roadWays: 1200, wayChunk: 120 };
+const LIMITS = { routePts: 1500, steps: 200, roadPts: 4500, roadWays: 1200, wayChunk: 120, areaPts: 3500, areas: 700, areaChunk: 150 };
 const M_LAT = 110574, M_LON = 111320;
 const TURN = { 'uturn': 180, 'sharp right': 135, 'right': 90, 'slight right': 40, 'straight': 0, 'slight left': -40, 'left': -90, 'sharp left': -135 };
 
@@ -237,8 +289,21 @@ function roadClass(h) {
   if (/^(secondary|tertiary)/.test(h)) return 1;
   return 2;
 }
+// OSM way -> { road: class } (0-2 streets, 3 river/canal, 4 stream) or { area: kind } (0 water, 1 green, 2 building)
+function classifyOsm(t, closed) {
+  if (!t) return null;
+  if (t.highway) return { road: roadClass(t.highway) };
+  if (t.waterway) return /^(river|canal)$/.test(t.waterway) ? { road: 3 } : { road: 4 };
+  if (!closed) return null;
+  if (t.natural === 'water' || /^(reservoir|basin)$/.test(t.landuse || '')) return { area: 0 };
+  if (t.building) return { area: 2 };
+  if (/^(wood|scrub|grassland)$/.test(t.natural || '') || /^(park|garden|pitch|playground|golf_course|nature_reserve)$/.test(t.leisure || '') ||
+      /^(grass|forest|meadow|recreation_ground|village_green|cemetery)$/.test(t.landuse || '')) return { area: 1 };
+  return null;
+}
+function ringArea(Q) { let s = 0; for (let i = 0, j = Q.length - 1; i < Q.length; j = i++) s += (Q[j][0] + Q[i][0]) * (Q[j][1] - Q[i][1]); return Math.abs(s / 2); }
 // osrm: OSRM route object; dest {lat,lng,label}; osmWays: [{cls, geom:[[lat,lon],...]}] or null
-function encodeRoute(osrm, dest, osmWays, profile, id) {
+function encodeRoute(osrm, dest, osmWays, profile, id, osmAreas) {
   const coords = osrm.geometry.coordinates.map(c => [c[1], c[0]]);
   let a = 90, b = -90, c = 180, d = -180;
   for (const [la, lo] of coords) { a = Math.min(a, la); b = Math.max(b, la); c = Math.min(c, lo); d = Math.max(d, lo); }
@@ -266,13 +331,40 @@ function encodeRoute(osrm, dest, osmWays, profile, id) {
   while (steps.length > LIMITS.steps) steps.splice(steps.length - 2, 1); // keep the arrive step
 
   // ---- street map ----
-  let ways = [];
+  let ways = [], areas = [];
+  let near = null, key = null;
+  if ((osmWays && osmWays.length) || (osmAreas && osmAreas.length)) {
+    // Keep only the part of each street that is near the route (it is what fits on the round
+    // screen), so the device's point budget goes to side roads at every junction instead of
+    // to the far ends of long roads. Grid cells of `C` metres around the route mark the corridor.
+    const km = osrm.distance / 1000, C = km < 30 ? 400 : km < 80 ? 300 : 220;
+    near = new Set(); key = (x, y) => Math.floor(x / C) + ',' + Math.floor(y / C);
+    for (let i = 0; i < P.length; i++) {
+      const a = P[i], b = P[i + 1] || a, n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (C / 2)));
+      for (let k = 0; k < n; k++) {
+        const gx = Math.floor((a[0] + (b[0] - a[0]) * k / n) / C), gy = Math.floor((a[1] + (b[1] - a[1]) * k / n) / C);
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) near.add((gx + dx) + ',' + (gy + dy));
+      }
+    }
+  }
   if (osmWays && osmWays.length) {
-    const prepared = osmWays.map(w => ({ cls: w.cls, P: w.geom.map(([la, lo]) => pj.p(la, lo)).filter(p => Math.abs(p[0]) < 64000 && Math.abs(p[1]) < 64000) })).filter(w => w.P.length >= 2);
+    const prepared = [];
+    for (const w of osmWays) {
+      const Q = w.geom.map(([la, lo]) => pj.p(la, lo));
+      const inC = Q.map(p => Math.abs(p[0]) < 64000 && Math.abs(p[1]) < 64000 && near.has(key(p[0], p[1])));
+      for (let i = 0; i < Q.length; i++) {          // runs of points in the corridor, plus one point
+        if (!inC[i]) continue;                      // beyond each end so lines run off the screen edge
+        let j = i; while (j + 1 < Q.length && inC[j + 1]) j++;
+        const s = Math.max(0, i - 1), e = Math.min(Q.length - 1, j + 1);
+        const run = Q.slice(s, e + 1).filter(p => Math.abs(p[0]) < 64000 && Math.abs(p[1]) < 64000);
+        if (run.length >= 2) prepared.push({ cls: w.cls, P: run });
+        i = j;
+      }
+    }
     const build = (rtol, maxCls) => {
       const out = []; let n = 0;
       for (const w of prepared) {
-        if (w.cls > maxCls) continue;
+        if ((w.cls === 3 ? 1 : w.cls === 4 ? 2 : w.cls) > maxCls) continue;  // rivers rank like medium roads
         const k = dpIndices(w.P, rtol).map(i => [Math.round(w.P[i][0] / 2) * 2, Math.round(w.P[i][1] / 2) * 2]);
         for (let s = 0; s < k.length - 1; s += LIMITS.wayChunk - 1) {
           const part = k.slice(s, s + LIMITS.wayChunk); if (part.length < 2) continue;
@@ -286,6 +378,30 @@ function encodeRoute(osrm, dest, osmWays, profile, id) {
       if (r.n <= LIMITS.roadPts && r.out.length <= LIMITS.roadWays) { ways = r.out; break; }
     }
   }
+  // ---- parks, water, buildings (filled shapes, 1 m units) ----
+  if (osmAreas && osmAreas.length) {
+    const cand = [];
+    for (const a of osmAreas) {
+      const Q = a.geom.map(([la, lo]) => pj.p(la, lo));
+      if (Q.length > 1 && Q[0][0] === Q[Q.length - 1][0] && Q[0][1] === Q[Q.length - 1][1]) Q.pop();
+      if (Q.length < 3 || Q.some(p => Math.abs(p[0]) > 32000 || Math.abs(p[1]) > 32000)) continue;
+      if (!Q.some(p => near.has(key(p[0], p[1])))) continue;
+      const ar = ringArea(Q);
+      if (ar < (a.kind === 2 ? 25 : 250)) continue;
+      cand.push({ kind: a.kind, Q, ar });
+    }
+    cand.sort((x, y) => (x.kind === 2) - (y.kind === 2) || y.ar - x.ar);   // water + green first, biggest first
+    let n = 0;
+    for (const c of cand) {
+      const ring = [...c.Q, c.Q[0]];
+      let tol = c.kind === 2 ? 1.2 : 3, k;
+      do { k = dpIndices(ring, tol); tol *= 1.6; } while (k.length - 1 > LIMITS.areaChunk);
+      const pts = k.slice(0, -1).map(i => [Math.round(ring[i][0]), Math.round(ring[i][1])]);
+      if (pts.length < 3) continue;
+      if (n + pts.length > LIMITS.areaPts || areas.length >= LIMITS.areas) { if (c.kind === 2) break; continue; }
+      areas.push({ kind: c.kind, pts }); n += pts.length;
+    }
+  }
 
   const L = ['BGR1', 'I ' + id, `O ${pj.lat0.toFixed(7)} ${pj.lon0.toFixed(7)}`,
     `D ${dest.lat.toFixed(7)} ${dest.lng.toFixed(7)} ${toAscii(dest.label, 38)}`,
@@ -297,8 +413,13 @@ function encodeRoute(osrm, dest, osmWays, profile, id) {
     L.push(`W ${ways.length} ${ways.reduce((n, w) => n + w.pts.length, 0)}`);
     for (const w of ways) L.push(w.cls + ' ' + w.pts.map(p => p[0] + ' ' + p[1]).join(' '));
   }
+  if (areas.length) {
+    L.push(`A ${areas.length} ${areas.reduce((n, a) => n + a.pts.length, 0)}`);
+    for (const a of areas) L.push(a.kind + ' ' + a.pts.map(p => p[0] + ' ' + p[1]).join(' '));
+  }
   L.push('E');
-  return { text: L.join('\n') + '\n', points: pts.length, steps: steps.length, ways: ways.length, roadPts: ways.reduce((n, w) => n + w.pts.length, 0) };
+  return { text: L.join('\n') + '\n', points: pts.length, steps: steps.length, ways: ways.length, roadPts: ways.reduce((n, w) => n + w.pts.length, 0),
+           areas: areas.length, areaPts: areas.reduce((n, a) => n + a.pts.length, 0) };
 }
 // device route file -> {dest, latlngs}
 function decodeRoute(text) {
@@ -348,15 +469,42 @@ function netError(e, what) {
   return (e && e.message) || 'Something went wrong.';
 }
 
+// ---------- map styles (all free, none need an API key) ----------
+// "Google" and "Satellite" load Google's public map tiles directly into Leaflet,
+// so places look the same as in the Google Maps app. No key is used.
+const LAYERS = {
+  google: ['https://mt{s}.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}', { subdomains: '0123', maxZoom: 21, attribution: 'Map data &copy; Google' }],
+  satellite: ['https://mt{s}.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}', { subdomains: '0123', maxZoom: 21, attribution: 'Imagery &copy; Google' }],
+  streets: ['https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { subdomains: 'abcd', maxZoom: 20, attribution: '&copy; OpenStreetMap &copy; CARTO' }],
+  dark: ['https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { subdomains: 'abcd', maxZoom: 20, attribution: '&copy; OpenStreetMap &copy; CARTO' }],
+};
+let baseLayer = null, layerName = '';
+function setLayer(name, keep = true) {
+  if (!LAYERS[name]) name = 'google';
+  layerName = name; if (keep) localStorage.setItem('bgps.layer', name);
+  document.querySelectorAll('#layers button').forEach(b => b.classList.toggle('on', b.dataset.l === name));
+  if (!map) return;
+  if (baseLayer) map.removeLayer(baseLayer);
+  const [url, opts] = LAYERS[name];
+  baseLayer = L.tileLayer(url, opts).addTo(map);
+  let loaded = 0, errors = 0;
+  baseLayer.on('tileload', () => loaded++);
+  baseLayer.on('tileerror', () => {   // style blocked on this network: fall back to OpenStreetMap
+    if (++errors >= 6 && !loaded && layerName === name && name !== 'streets') { setLayer('streets', false); msg('That map style did not load on this network, showing OSM for now.'); }
+  });
+}
+document.querySelectorAll('#layers button').forEach(b => b.onclick = () => setLayer(b.dataset.l));
+
 // ---------- map ----------
 const hasMap = typeof L !== 'undefined';
 let map = null, meMarker = null, trailLine = null, destMarker = null, routeLayer = null, follow = true, centered = false, lastTrail = null;
 if (hasMap) {
   map = L.map('map', { zoomControl: false }).setView([22.5, 79], 5);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    { maxZoom: 20, subdomains: 'abcd', attribution: '&copy; OpenStreetMap &copy; CARTO' }).addTo(map);
+  setLayer(localStorage.getItem('bgps.layer') || 'google');
   trailLine = L.polyline([], { color: '#2f80ff', weight: 3, opacity: .45 }).addTo(map);
   map.on('dragstart', () => { follow = false; $('recenter').classList.add('show'); });
+  map.on('click', e => { if (picking) map.panTo(e.latlng); });
+  map.on('moveend', () => { if (picking) pickMoved(); });
   map.on('contextmenu', e => {
     const box = document.createElement('div');
     box.innerHTML = '<b>Navigate here?</b><br>';
@@ -369,6 +517,64 @@ if (hasMap) {
 } else $('mapMsg').classList.add('show');
 $('recenter').onclick = () => { follow = true; $('recenter').classList.remove('show'); if (map && pos) map.setView(pos, Math.max(map.getZoom(), 16)); };
 $('fitBtn').onclick = () => { if (map && routeLayer) { follow = false; $('recenter').classList.add('show'); map.fitBounds(routeLayer.getBounds(), { padding: [30, 30] }); } };
+
+// ---------- search results on the map ----------
+let resultLayer = null;
+function showResults(list) {
+  if (!map) return;
+  if (resultLayer) { map.removeLayer(resultLayer); resultLayer = null; }
+  if (!list || !list.length) return;
+  resultLayer = L.featureGroup(list.map((d, i) => {
+    const m = L.marker([d.lat, d.lng], { icon: L.divIcon({ className: '', html: `<div class="rpin"><b>${i + 1}</b></div>`, iconSize: [24, 24], iconAnchor: [12, 26], popupAnchor: [0, -24] }) });
+    const box = document.createElement('div'), t = document.createElement('b'), br = document.createElement('div'), go = document.createElement('button');
+    t.textContent = d.label; br.textContent = d.sub || ''; br.style.cssText = 'font-size:12px;color:#666;margin-top:2px';
+    go.className = 'btn sm'; go.textContent = 'Navigate here'; go.onclick = () => { map.closePopup(); startNav(d); };
+    box.append(t, br, go); m.bindPopup(box);
+    d.marker = m;
+    return m;
+  })).addTo(map);
+  follow = false; $('recenter').classList.add('show');
+  if (list.length === 1) map.setView([list[0].lat, list[0].lng], 16);
+  else map.fitBounds(resultLayer.getBounds(), { padding: [40, 40], maxZoom: 16 });
+}
+function focusResult(d) {
+  if (!map) return;
+  follow = false; $('recenter').classList.add('show');
+  $('map').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  map.setView([d.lat, d.lng], Math.max(map.getZoom(), 16));
+  if (d.marker) d.marker.openPopup();
+}
+
+// ---------- pick the destination on the map ----------
+let picking = false, pickTimer = null, pickSeq = 0, pickName = '';
+function setPicking(on) {
+  picking = on && !!map;
+  document.querySelector('.mapwrap').classList.toggle('picking', picking);
+  if (!picking) return;
+  follow = false;
+  $('map').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (map.getZoom() < 14 && pos) map.setView(pos, 16);
+  pickMoved();
+}
+function pickMoved() {
+  const c = map.getCenter();
+  $('pickCoords').textContent = c.lat.toFixed(6) + ', ' + c.lng.toFixed(6);
+  $('pickLabel').textContent = 'Finding address…'; pickName = '';
+  clearTimeout(pickTimer);
+  const seq = ++pickSeq;
+  pickTimer = setTimeout(async () => {
+    try {
+      const r = await fetchJson(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=en&lat=${c.lat}&lon=${c.lng}`, {}, 6000);
+      if (seq !== pickSeq) return;
+      const a = r.address || {};
+      pickName = r.name || [a.road, a.suburb || a.neighbourhood || a.village || a.town || a.city].filter(Boolean).join(', ') || '';
+      $('pickLabel').textContent = pickName || 'Dropped pin';
+    } catch (e) { if (seq === pickSeq) $('pickLabel').textContent = 'Dropped pin'; }
+  }, 700);
+}
+$('pickBtn').onclick = () => { if (!map) { msg('The map could not load, so you cannot pick on it. Paste lat,lng instead.', 'err'); return; } setPicking(true); };
+$('pickCancel').onclick = () => setPicking(false);
+$('pickGo').onclick = () => { const c = map.getCenter(); setPicking(false); startNav({ lat: c.lat, lng: c.lng, label: pickName || 'Dropped pin' }); };
 
 function drawRouteLine(latlngs) {
   if (!map) return;
@@ -415,6 +621,7 @@ function onStatus(s) {
   chip('wifiChip', 'ok', (s.net.ssid || 'Wi-Fi') + (s.net.rssi ? ` · ${s.net.rssi} dBm` : ''));
   document.querySelectorAll('#views button').forEach(b => b.classList.toggle('on', +b.dataset.v === s.ui.view));
   if (document.activeElement !== $('zoom')) $('zoom').value = s.ui.zoom;
+  renderTheme(s.ui);
   const n = s.nav;
   renderNav(n);
   if (n.route) { $('left').textContent = fmtDist(n.rem); $('eta').textContent = n.snap && !n.arr ? fmtClock(n.eta) : '–'; }
@@ -444,7 +651,8 @@ function renderInfo(s) {
   const up = s.up, h = Math.floor(up / 3600), m = Math.floor(up / 60) % 60;
   const rows = [['Firmware', s.fw], ['Address', location.host], ['Uptime', `${h}h ${m}m`], ['Free memory', Math.round(s.heap / 1024) + ' KB'],
     ['GPS link', s.gps.baud ? `${s.gps.baud} baud · ${s.gps.hz} Hz` : 'not detected'], ['GPS accuracy', s.gps.fix ? 'HDOP ' + s.gps.hdop : '–'],
-    ['Altitude', s.gps.fix ? Math.round(s.gps.alt) + ' m' : '–'], ['Max speed', Math.round(s.trip.max) + ' km/h']];
+    ['Altitude', s.gps.fix ? Math.round(s.gps.alt) + ' m' : '–'], ['Max speed', Math.round(s.trip.max) + ' km/h'],
+    ['Battery', s.bat >= 0 ? s.bat + ' %' : 'not wired']];
   const box = $('info'); box.textContent = '';
   for (const [k, v] of rows) { const a = document.createElement('span'), b = document.createElement('span'); a.textContent = k; b.textContent = v; box.append(a, b); }
 }
@@ -486,29 +694,158 @@ function renderRecent() {
 }
 renderRecent();
 
-$('searchForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  const q = $('q').value.trim(); if (!q) return;
-  $('q').blur();
-  const ll = q.match(/^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
-  if (ll) return startNav({ lat: +ll[1], lng: +ll[2], label: ll[1] + ', ' + ll[2] });
+// ==LOCPARSE-START==
+// Reads a destination out of pasted text: "lat, lng", degrees-minutes-seconds,
+// or any Google Maps link/share text. Returns {lat,lng,label} | {short:url,label} | {query} | null
+function parseLocation(text) {
+  if (!text) return null;
+  let t = String(text).trim();
+  const urlM = t.match(/https?:\/\/[^\s<>"']+/i);
+  // Google share text is "Place name\nhttps://maps.app.goo.gl/xxxx": keep the name as label
+  let label = urlM ? t.replace(urlM[0], '').replace(/\s+/g, ' ').trim() : '';
+  const num = '(-?\\d{1,3}(?:\\.\\d+)?)';
+  const ok = (la, lo) => isFinite(la) && isFinite(lo) && Math.abs(la) <= 90 && Math.abs(lo) <= 180 && !(la === 0 && lo === 0);
+  const mk = (la, lo, lb) => ok(+la, +lo) ? { lat: +la, lng: +lo, label: lb || (+la).toFixed(5) + ', ' + (+lo).toFixed(5) } : null;
+  if (urlM) {
+    let u = urlM[0];
+    try { u = decodeURIComponent(u); } catch (e) {}
+    u = u.replace(/\+/g, ' ');
+    const place = u.match(/\/maps\/place\/([^/@?]+)/);
+    if (!label && place) label = place[1].trim();
+    if (/^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps)\//i.test(urlM[0])) return { short: urlM[0], label };
+    let m = u.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);                       // exact place pin
+    if (m) return mk(m[1], m[2], label);
+    m = u.match(/[?&](?:q|query|ll|destination|daddr|center|sll|cbll)=(?:loc:)?\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+    if (m) return mk(m[1], m[2], label);
+    m = u.match(/\/(?:search|dir|place)\/(?:[^/]*\/)*?\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+    if (m) return mk(m[1], m[2], label);
+    m = u.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);                                 // map view centre
+    if (m) return mk(m[1], m[2], label);
+    m = u.match(/[?&](?:q|query|destination|daddr)=([^&]+)/);
+    if (m && m[1].trim()) return { query: m[1].trim() };
+    if (label) return { query: label };
+    return place ? { query: place[1].trim() } : null;
+  }
+  let m = t.match(new RegExp('^\\s*' + num + '\\s*[, ]\\s*' + num + '\\s*$'));
+  if (m) return mk(m[1], m[2]);
+  // 28°37'12.3"N 77°13'05.1"E
+  const dms = /(\d{1,3}(?:\.\d+)?)\s*°\s*(?:(\d{1,2}(?:\.\d+)?)\s*['′]\s*)?(?:(\d{1,2}(?:\.\d+)?)\s*["″]\s*)?([NSEW])/gi;
+  let dLat = null, dLng = null, d;
+  while ((d = dms.exec(t))) {
+    const v = (+d[1] + (+d[2] || 0) / 60 + (+d[3] || 0) / 3600) * (/[SW]/i.test(d[4]) ? -1 : 1);
+    if (/[NS]/i.test(d[4])) dLat = v; else dLng = v;
+  }
+  if (dLat != null && dLng != null) return mk(dLat, dLng);
+  return null;
+}
+// ==LOCPARSE-END==
+
+async function resolveShortLink(short) {
+  const r = await fetchJson('/api/resolve?url=' + encodeURIComponent(short), {}, 20000);
+  return r.url;
+}
+function placeSub(parts) { return parts.filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).slice(0, 3).join(', '); }
+async function searchPhoton(q, limit) {
+  let url = `https://photon.komoot.io/api/?limit=${limit}&lang=en&q=` + encodeURIComponent(q);
+  if (pos) url += `&lat=${pos[0]}&lon=${pos[1]}`;
+  const j = await fetchJson(url, {}, 8000);
+  return (j.features || []).map(f => {
+    const p = f.properties || {}, c = f.geometry.coordinates;
+    return { lat: c[1], lng: c[0], label: p.name || p.street || q, sub: placeSub([p.street && p.name ? p.street : '', p.district || p.locality, p.city || p.county, p.state]) };
+  });
+}
+async function searchNominatim(q) {
+  let url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=en&q=' + encodeURIComponent(q);
+  if (pos) url += `&viewbox=${pos[1] - .7},${pos[0] + .7},${pos[1] + .7},${pos[0] - .7}`;
+  const places = await fetchJson(url);
+  return places.map(p => { const parts = (p.display_name || '').split(', '); return { lat: +p.lat, lng: +p.lon, label: p.name || parts[0] || q, sub: parts.slice(1, 4).join(', ') }; });
+}
+// Two free geocoders together: Nominatim (addresses) + Photon (shops, landmarks, typos)
+async function searchPlaces(q) {
+  const [a, b] = await Promise.allSettled([searchNominatim(q), searchPhoton(q, 8)]);
+  const out = [];
+  for (const r of [a, b]) if (r.status === 'fulfilled') for (const d of r.value)
+    if (isFinite(d.lat) && isFinite(d.lng) && !out.some(o => haversine([o.lat, o.lng], [d.lat, d.lng]) < 60 && o.label.toLowerCase() === d.label.toLowerCase())) out.push(d);
+  if (!out.length && a.status === 'rejected' && b.status === 'rejected') throw a.reason;
+  return out.slice(0, 8);
+}
+function renderResults(list) {
+  const box = $('results'); box.textContent = '';
+  list.forEach((d, i) => {
+    const b = document.createElement('button'); b.type = 'button';
+    const n = document.createElement('span'); n.className = 'num'; n.textContent = i + 1;
+    const t = document.createElement('span'); t.className = 'txt'; t.textContent = d.label;
+    const s = document.createElement('small'); s.textContent = (pos ? fmtDist(haversine(pos, [d.lat, d.lng])) + ' · ' : '') + (d.sub || '');
+    t.append(s);
+    const v = document.createElement('span'); v.className = 'show'; v.textContent = 'Map';
+    v.onclick = e => { e.stopPropagation(); focusResult(d); };
+    b.append(n, t); if (map) b.append(v);
+    b.onclick = () => startNav(d);
+    box.append(b);
+  });
+  showResults(list);
+}
+
+let searchSeq = 0;
+async function runSearch(q, live) {
+  const seq = ++searchSeq;
+  let loc = parseLocation(q);
+  if (loc && loc.short) {
+    if (live) return;
+    msg('Opening Google Maps link…');
+    try {
+      const full = await resolveShortLink(loc.short);
+      const label = loc.label;
+      loc = parseLocation(full);
+      if (loc && loc.lat != null && label) loc.label = label;
+      if (loc && loc.query && label) loc.query = label;
+    } catch (err) { msg(netError(err, 'device') + ' Or long-press the place in Google Maps and copy the coordinates instead.', 'err'); return; }
+  }
+  if (loc && loc.lat != null) {
+    if (live) { renderResults([{ ...loc, sub: 'Coordinates' }]); return; }
+    renderResults([{ ...loc, sub: loc.lat.toFixed(6) + ', ' + loc.lng.toFixed(6) }]);
+    msg('Tap the place to navigate, or check it on the map first.');
+    return;
+  }
+  const text = loc && loc.query ? loc.query : q;
+  if (live) {
+    try { const r = await searchPhoton(text, 6); if (seq === searchSeq && r.length) renderResults(r); } catch (e) {}
+    return;
+  }
   $('goBtn').disabled = true; msg('Searching…');
   try {
-    let url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=en&q=' + encodeURIComponent(q);
-    if (pos) url += `&viewbox=${pos[1] - .7},${pos[0] + .7},${pos[1] + .7},${pos[0] - .7}`;
-    const places = await fetchJson(url);
-    if (!places.length) throw new Error('No place found. Try adding the city name.');
-    const box = $('results'); box.textContent = '';
-    for (const p of places) {
-      const parts = (p.display_name || '').split(', '), name = p.name || parts[0] || q, lat = +p.lat, lng = +p.lon;
-      const b = document.createElement('button'); b.type = 'button'; b.textContent = name;
-      const s = document.createElement('small'); s.textContent = (pos ? fmtDist(haversine(pos, [lat, lng])) + ' · ' : '') + parts.slice(1, 4).join(', ');
-      b.append(s); b.onclick = () => startNav({ lat, lng, label: name }); box.append(b);
-    }
-    msg('Pick a result.');
+    const list = await searchPlaces(text);
+    if (seq !== searchSeq) return;
+    if (!list.length) throw new Error('No place found. Try the city name, or use Find in Google Maps and paste the link.');
+    renderResults(list);
+    msg('Tap a result to navigate, or "Map" to look at it first.');
   } catch (err) { msg(netError(err, 'search service'), 'err'); }
   finally { $('goBtn').disabled = false; }
+}
+$('searchForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const q = $('q').value.trim(); if (!q) return;
+  $('q').blur(); clearTimeout(liveTimer);
+  runSearch(q, false);
 });
+let liveTimer = null;
+$('q').addEventListener('input', () => {   // suggestions while typing (Photon allows autocomplete)
+  clearTimeout(liveTimer);
+  const q = $('q').value.trim();
+  if (q.length < 3) return;
+  liveTimer = setTimeout(() => runSearch(q, true), 450);
+});
+$('q').addEventListener('paste', () => setTimeout(() => {    // pasted Google link / coordinates: go straight away
+  const q = $('q').value.trim(), loc = parseLocation(q);
+  if (loc && (loc.short || loc.lat != null || /^https?:/i.test(q))) { clearTimeout(liveTimer); $('q').blur(); runSearch(q, false); }
+}, 0));
+$('gmapsBtn').onclick = () => {
+  const q = $('q').value.trim();
+  const url = q && !/^https?:/i.test(q) ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q)
+    : pos ? `https://www.google.com/maps/@${pos[0]},${pos[1]},15z` : 'https://www.google.com/maps';
+  window.open(url, '_blank');
+  msg('In Google Maps: open the place → Share → Copy link, then come back and paste it here.');
+};
 
 // ---------- routing ----------
 async function fetchRoute(from, to, prof) {
@@ -526,24 +863,42 @@ async function fetchRoute(from, to, prof) {
   }
   throw lastErr;
 }
-async function fetchRoads(osrm) {
+// Streets + rivers + parks + water + buildings along the route, from OpenStreetMap (Overpass).
+async function fetchMap(osrm) {
   const coords = osrm.geometry.coordinates.map(c => [c[1], c[0]]);
   const km = osrm.distance / 1000;
-  const radius = km < 10 ? 250 : km < 30 ? 160 : km < 80 ? 100 : 60;
+  const radius = km < 10 ? 300 : km < 30 ? 200 : km < 80 ? 120 : 80;
   const filter = km < 30 ? 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link'
-               : km < 80 ? 'motorway|trunk|primary|secondary|tertiary|unclassified|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link'
+               : km < 80 ? 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link'
                : 'motorway|trunk|primary|secondary|motorway_link|trunk_link|primary_link';
   const pj = makeProj(coords[0][0], coords[0][1]);
   const P = coords.map(([a, b]) => pj.p(a, b));
   let tol = radius / 3, k; do { k = dpIndices(P, tol); tol *= 1.5; } while (k.length > 180);
   const line = k.map(i => coords[i][0].toFixed(5) + ',' + coords[i][1].toFixed(5)).join(',');
-  const q = `[out:json][timeout:25];way(around:${radius},${line})["highway"~"^(${filter})$"];out geom qt;`;
+  const roads = `way(around:${radius},${line})["highway"~"^(${filter})$"];`;
+  const rA = Math.max(radius, 250), A = `way(around:${rA},${line})`;
+  const extra = km < 80 ? `${A}["waterway"~"^(river|canal${km < 30 ? '|stream' : ''})$"];${A}["natural"~"^(water|wood|scrub|grassland)$"];` +
+    `${A}["leisure"~"^(park|garden|pitch|playground|golf_course|nature_reserve)$"];` +
+    `${A}["landuse"~"^(grass|forest|meadow|recreation_ground|village_green|cemetery|reservoir|basin)$"];` +
+    (km < 12 ? `way(around:120,${line})["building"];` : '') : '';
+  const queries = extra ? [roads + extra, roads] : [roads];        // full map first, streets only if that is too slow
   let lastErr;
-  for (const u of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
-    try {
-      const j = await fetchJson(u, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 30000);
-      return (j.elements || []).filter(e => e.type === 'way' && e.geometry).map(e => ({ cls: roadClass(e.tags.highway || ''), geom: e.geometry.map(g => [g.lat, g.lon]) }));
-    } catch (e) { lastErr = e; }
+  for (const body of queries) {
+    const q = `[out:json][timeout:30];(${body});out geom qt;`;
+    for (const u of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
+      try {
+        const j = await fetchJson(u, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 35000);
+        const ways = [], areas = [];
+        for (const e of j.elements || []) {
+          if (e.type !== 'way' || !e.geometry || e.geometry.length < 2) continue;
+          const g = e.geometry, closed = g.length > 3 && g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon;
+          const c = classifyOsm(e.tags, closed), geom = g.map(p => [p.lat, p.lon]);
+          if (!c) continue;
+          if (c.road != null) ways.push({ cls: c.road, geom }); else areas.push({ kind: c.area, geom });
+        }
+        return { ways, areas };
+      } catch (e) { lastErr = e; }
+    }
   }
   throw lastErr;
 }
@@ -565,20 +920,20 @@ async function startNav(dest, prof, isReroute) {
   prof = prof || profile;
   const g = status && status.gps;
   const from = g && g.fix ? [g.lat, g.lng] : (status && status.last);
-  $('results').textContent = ''; $('q').value = dest.label;
+  $('results').textContent = ''; $('q').value = dest.label; showResults(null); setPicking(false);
   if (!from) { msg('The device has no GPS position yet. Take it outdoors and wait for a fix.', 'err'); return; }
   routing = true; bar(.05);
   try {
     msg(isReroute ? 'Off route — finding a new route…' : 'Finding a route…');
     const r = await fetchRoute(from, dest, prof);
     bar(.3);
-    let ways = null, note = '';
+    let ways = null, areas = null, note = '';
     if ($('streets').checked) {
-      msg('Downloading street map along the route…');
-      try { ways = await fetchRoads(r); } catch (e) { note = ' (street map unavailable, route only)'; }
+      msg('Downloading the map along the route…');
+      try { ({ ways, areas } = await fetchMap(r)); } catch (e) { note = ' (map unavailable, route only)'; }
     }
     bar(.6);
-    const pkg = encodeRoute(r, dest, ways, prof, Date.now() % 1e9);
+    const pkg = encodeRoute(r, dest, ways, prof, Date.now() % 1e9, areas);
     msg(`Sending to device (${Math.round(pkg.text.length / 1024)} KB)…`);
     const res = await upload(pkg.text, f => bar(.6 + f * .4));
     bar(null);
@@ -594,6 +949,41 @@ $('navEnd').onclick = async () => {
   if (!confirm('End navigation?')) return;
   try { await post('/api/route/clear'); clearRouteMap(); deviceRouteId = null; msg('Navigation ended.'); } catch (e) { msg('Could not reach the device.', 'err'); }
 };
+
+// ---------- round display map theme ----------
+// colours match the theme table in src/ui.cpp: [background, major road, minor road, route]
+const THEMES = [
+  ['Auto', null],
+  ['Night', ['#0e121a', '#5c6678', '#2e3644', '#3896ff']],
+  ['Day', ['#e2e6ea', '#ffcd6e', '#ffffff', '#1a73e8']],
+  ['Navy', ['#172136', '#786446', '#303e56', '#64b4ff']],
+  ['AMOLED', ['#000000', '#787878', '#323232', '#00aaff']],
+  ['Contrast', ['#000000', '#ffdc00', '#969696', '#00e6ff']],
+  ['Mono', ['#000000', '#bebebe', '#737373', '#ffffff']],
+];
+function themeDisc(c) {
+  return `<i class="r1" style="background:${c[1]}"></i><i class="r2" style="background:${c[2]}"></i><i class="rt" style="background:${c[3]}"></i>`;
+}
+(function buildThemes() {
+  const box = $('themes');
+  THEMES.forEach(([name, c], i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.t = i;
+    const disc = c ? `<span class="disc" style="background:${c[0]}">${themeDisc(c)}</span>`
+      : `<span class="disc" style="background:${THEMES[2][1][0]}">${themeDisc(THEMES[2][1])}<i class="half" style="background:${THEMES[1][1][0]}"></i></span>`;
+    b.innerHTML = disc + '<span></span>'; b.lastChild.textContent = name;
+    b.onclick = () => {
+      if (status && status.ui && status.ui.theme === undefined) { $('themeMsg').textContent = 'Update the device firmware to use map themes.'; return; }
+      box.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      $('themeMsg').textContent = i === 0 ? 'Auto: Day theme in daylight, Night theme after dark.' : '';
+      post('/api/cmd', { theme: i }).catch(() => {});
+    };
+    box.append(b);
+  });
+})();
+function renderTheme(ui) {
+  if (!ui || ui.theme === undefined) return;
+  document.querySelectorAll('#themes button').forEach(b => b.classList.toggle('on', +b.dataset.t === ui.theme));
+}
 
 // ---------- device controls ----------
 document.querySelectorAll('#views button').forEach(b => b.onclick = () => post('/api/cmd', { view: b.dataset.v }).catch(() => {}));

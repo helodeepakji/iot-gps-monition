@@ -64,13 +64,21 @@ int main() {
   gpsData.timeOk = true; gpsData.hour = 10; gpsData.minute = 15; gpsData.sats = 9; gpsData.inView = 11; gpsData.chars = 5000; gpsData.alt = 216;
   trip.distM = 12400; trip.movingS = 1860; trip.maxKmh = 63;
   netStatus.mode = NET_CONNECTED; strcpy(netStatus.ip, "192.168.43.27"); strcpy(netStatus.ssid, "Deepak's Phone");
-  app.tzMin = 330;
+  app.tzMin = 330; app.batteryPct = 94;
 
   app.view = VIEW_NAV; at(430, 2, 34); dump("1_nav_turn");
   at(860, 1, 22); dump("2_nav_roundabout");
   at(860, 75, 22); for (int k = 0; k < 5; k++) nav.update(route, gpsData.lat, gpsData.lon); dump("3_nav_offroute");
   at(1950, 0, 12); dump("4_nav_arrive");
   at(430, 2, 34);
+  // every map theme (THEME_AUTO resolves to Day at 10:15)
+  for (uint8_t t = 0; t < THEME_COUNT; t++) {
+    char n[32]; snprintf(n, sizeof(n), "theme%u_nav", t);
+    app.theme = t; app.view = VIEW_NAV; for (int k = 0; k < 25; k++) uiRender(); dump(n);  // let the zoom settle
+    snprintf(n, sizeof(n), "theme%u_dash", t);
+    app.view = VIEW_DASH; dump(n);
+  }
+  app.theme = THEME_NIGHT;
   app.view = VIEW_OVERVIEW; dump("5_overview");
   app.view = VIEW_DASH; dump("6_dash");
   app.view = VIEW_CONNECT; dump("7_connect");

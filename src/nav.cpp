@@ -27,16 +27,16 @@ double navHaversine(double lat1, double lon1, double lat2, double lon2) {
 }
 
 // ---------------------------------------------------------------- Route
-Route::Route() : px(nullptr), py(nullptr), cum(nullptr), steps(nullptr), rx(nullptr), ry(nullptr), ways(nullptr) {
-  np = ns = nr = nw = 0;
+Route::Route() : px(nullptr), py(nullptr), cum(nullptr), steps(nullptr), rx(nullptr), ry(nullptr), ways(nullptr), ax(nullptr), ay(nullptr), areas(nullptr) {
+  np = ns = nr = nw = na = nap = 0;
   clear();
 }
 Route::~Route() { clear(); }
 
 void Route::clear() {
-  free(px); free(py); free(cum); free(steps); free(rx); free(ry); free(ways);
-  px = py = cum = nullptr; steps = nullptr; rx = ry = nullptr; ways = nullptr;
-  np = ns = nr = nw = 0;
+  free(px); free(py); free(cum); free(steps); free(rx); free(ry); free(ways); free(ax); free(ay); free(areas);
+  px = py = cum = nullptr; steps = nullptr; rx = ry = nullptr; ways = nullptr; ax = ay = nullptr; areas = nullptr;
+  np = ns = nr = nw = na = nap = 0;
   loaded = false; id = 0;
   lat0 = lon0 = 0; kx = NAV_M_PER_DEG_LON; ky = NAV_M_PER_DEG_LAT;
   destLat = destLon = 0; destName[0] = 0; strcpy(profile, "car");
@@ -113,7 +113,7 @@ bool Route::parseLine(char *line) {
     long cls = strtol(line, &e, 10);
     if (nw >= MAX_ROAD_WAYS) return fail("too many ways");
     RoadWay &w = ways[nw];
-    w.start = nr; w.len = 0; w.cls = (uint8_t)(cls < 0 || cls > 2 ? 2 : cls);
+    w.start = nr; w.len = 0; w.cls = (uint8_t)(cls < 0 || cls > 4 ? 2 : cls);
     w.minx = w.miny = 32767; w.maxx = w.maxy = -32767;
     while (true) {
       char *p = skipSpaces(e);
@@ -134,6 +134,32 @@ bool Route::parseLine(char *line) {
     }
     if (w.len >= 2) nw++; else nr = w.start;
     if (++got == waysWanted) sec = SEC_HEAD;
+    return true;
+  }
+  case SEC_AREAS: {
+    long kind = strtol(line, &e, 10);
+    if (na >= areasWanted) { sec = SEC_HEAD; return true; }
+    AreaPoly &a = areas[na];
+    a.start = nap; a.len = 0; a.kind = (uint8_t)(kind < 0 || kind > 2 ? AREA_GREEN : kind);
+    a.minx = a.miny = 32767; a.maxx = a.maxy = -32767;
+    while (true) {
+      char *p = skipSpaces(e);
+      if (!*p) break;
+      long xi = strtol(p, &e, 10);
+      if (e == p) break;
+      char *q = e;
+      long yi = strtol(q, &e, 10);
+      if (e == q) break;
+      if (nap >= want || a.len >= 255) break;           // too many points: keep what fits
+      if (xi < -32760 || xi > 32760 || yi < -32760 || yi > 32760) continue;
+      ax[nap] = (int16_t)xi; ay[nap] = (int16_t)yi; nap++; a.len++;
+      if (xi < a.minx) a.minx = (int16_t)xi;
+      if (xi > a.maxx) a.maxx = (int16_t)xi;
+      if (yi < a.miny) a.miny = (int16_t)yi;
+      if (yi > a.maxy) a.maxy = (int16_t)yi;
+    }
+    if (a.len >= 3) na++; else nap = a.start;
+    if (++got == areasWanted) sec = SEC_HEAD;
     return true;
   }
   default: break;
@@ -201,6 +227,25 @@ bool Route::parseLine(char *line) {
     want = (uint32_t)npts; waysWanted = (uint16_t)nways; got = 0; sec = SEC_WAYS;
     return true;
   }
+  case 'A': {   // filled shapes: optional, skipped when memory is short
+    long nar = strtol(p, &e, 10);
+    long npts = strtol(e, &e, 10);
+    if (nar <= 0 || npts <= 0 || ax) return true;
+    if (nar > MAX_AREAS) nar = MAX_AREAS;
+    if (npts > MAX_AREA_POINTS) npts = MAX_AREA_POINTS;
+    size_t need = (size_t)npts * 4 + (size_t)nar * sizeof(AreaPoly);
+    if (freeHeap && freeHeap() < need + 45000) { sec = SEC_DONE; return true; }
+    ax = (int16_t *)malloc(npts * sizeof(int16_t));
+    ay = (int16_t *)malloc(npts * sizeof(int16_t));
+    areas = (AreaPoly *)malloc(nar * sizeof(AreaPoly));
+    if (!ax || !ay || !areas) {
+      free(ax); free(ay); free(areas); ax = ay = nullptr; areas = nullptr;
+      sec = SEC_DONE;
+      return true;
+    }
+    want = (uint32_t)npts; areasWanted = (uint16_t)nar; got = 0; sec = SEC_AREAS;
+    return true;
+  }
   case 'E': sawEnd = true; return true;
   default: return true; // unknown tags are ignored for forward compatibility
   }
@@ -208,7 +253,7 @@ bool Route::parseLine(char *line) {
 
 bool Route::load(NavReadFn fn, void *ctx) {
   clear();
-  sec = SEC_HEAD; want = got = 0; waysWanted = 0;
+  sec = SEC_HEAD; want = got = 0; waysWanted = 0; areasWanted = 0;
   sawHeader = sawOrigin = sawEnd = false;
 
   static char line[2600];
@@ -236,7 +281,7 @@ bool Route::load(NavReadFn fn, void *ctx) {
   if (!sawHeader) { clear(); return fail("empty file"); }
   if (!sawOrigin || np < 2) { clear(); return fail("incomplete route"); }
   if (!sawEnd || sec == SEC_PTS || sec == SEC_STEPS) { clear(); return fail("truncated file"); }
-  if (sec == SEC_WAYS) sec = SEC_HEAD; // fewer way lines than announced is fine
+  if (sec == SEC_WAYS || sec == SEC_AREAS) sec = SEC_HEAD; // fewer lines than announced is fine
 
   // cumulative distance + bbox
   cum[0] = 0;

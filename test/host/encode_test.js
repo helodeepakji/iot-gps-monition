@@ -7,7 +7,7 @@ const assert = require('assert');
 
 const html = fs.readFileSync(path.join(__dirname, '../../web/index.html'), 'utf8');
 const src = html.split('// ==ENCODER-START==')[1].split('// ==ENCODER-END==')[0];
-const E = new Function(src + '; return { encodeRoute, decodeRoute, dpIndices, toAscii, stepInfo, LIMITS, makeProj };')();
+const E = new Function(src + '; return { encodeRoute, decodeRoute, dpIndices, toAscii, stepInfo, LIMITS, makeProj, classifyOsm };')();
 
 // ---------- synthetic OSRM route (Connaught Place, New Delhi) ----------
 const lat0 = 28.6280, lon0 = 77.2090;
@@ -47,7 +47,19 @@ for (let gx = -300; gx <= 900; gx += 100) ways.push({ cls: gx % 300 === 0 ? 1 : 
 for (let gy = -200; gy <= 1400; gy += 100) ways.push({ cls: gy === 600 ? 0 : 2, geom: [[gy, -300], [gy, 900]].map(([y, x]) => pj.u(x, y)) });
 
 const dest = { lat: pj.u(...pts[pts.length - 1])[0], lng: pj.u(...pts[pts.length - 1])[1], label: 'Café Coffee Day, Connaught Place' };
-const pkg = E.encodeRoute(osrm, dest, ways, 'car', 12345);
+// river crossing the route + park, lake and buildings
+const U = pts2 => pts2.map(([x, y]) => pj.u(x, y));
+ways.push({ cls: 3, geom: U(Array.from({ length: 30 }, (_, i) => [-320 + i * 42, 470 + Math.sin(i / 3) * 40 + i * 4])) });
+const areas = [
+  { kind: 1, geom: U([[-290, 210], [-110, 210], [-110, 455], [-290, 455], [-290, 210]]) },              // park
+  { kind: 0, geom: U(Array.from({ length: 25 }, (_, i) => [200 + Math.cos(i / 24 * 2 * Math.PI) * 70, 560 + Math.sin(i / 24 * 2 * Math.PI) * 45])) }, // lake
+];
+for (let gx = -300; gx < 900; gx += 100) for (let gy = -200; gy < 1400; gy += 100) {
+  if (gx >= -300 && gx < -100 && gy >= 200 && gy < 460) continue;  // park
+  areas.push({ kind: 2, geom: U([[gx + 18, gy + 15], [gx + 46, gy + 15], [gx + 46, gy + 40], [gx + 18, gy + 40], [gx + 18, gy + 15]]) });
+  areas.push({ kind: 2, geom: U([[gx + 56, gy + 52], [gx + 84, gy + 52], [gx + 84, gy + 86], [gx + 56, gy + 86], [gx + 56, gy + 52]]) });
+}
+const pkg = E.encodeRoute(osrm, dest, ways, 'car', 12345, areas);
 fs.writeFileSync(path.join(__dirname, 'sample_route.txt'), pkg.text);
 
 // ---------- assertions ----------
@@ -62,7 +74,17 @@ assert.match(S[2], / 40 1 2 Kasturba Gandhi Marg$/);
 assert.match(S[3], / -90 0 0$/, 'non-Latin street name is removed');
 assert.match(S[4], / 0 2 0 Cafe Coffee Day, Connaught$/, "names are cut to 27 chars");
 assert.ok(lines.some(l => /^D [\d.]+ [\d.]+ Cafe Coffee Day/.test(l)), 'accents stripped in destination');
-assert.ok(pkg.ways === ways.length, 'all street segments kept');
+assert.ok(pkg.ways === ways.length, 'all street segments and the river kept');
+assert.ok(lines.some(l => /^3 /.test(l)), 'river sent as class 3');
+assert.ok(pkg.areas > 300, 'park, lake and nearby buildings kept: ' + pkg.areas);
+assert.ok(lines.some(l => /^1 /.test(l)) && lines.some(l => /^0 /.test(l) && l.split(' ').length > 30), 'park and lake kept');
+assert.ok(lines.some(l => l === `A ${pkg.areas} ${pkg.areaPts}`), 'area header');
+assert.deepStrictEqual(E.classifyOsm({ leisure: 'park' }, true), { area: 1 });
+assert.deepStrictEqual(E.classifyOsm({ natural: 'water' }, true), { area: 0 });
+assert.deepStrictEqual(E.classifyOsm({ building: 'yes' }, true), { area: 2 });
+assert.strictEqual(E.classifyOsm({ building: 'yes' }, false), null, 'open ways are not areas');
+assert.deepStrictEqual(E.classifyOsm({ waterway: 'river' }, false), { road: 3 });
+assert.deepStrictEqual(E.classifyOsm({ highway: 'residential' }, false), { road: 2 });
 // decode round trip: first and last point within 1.5 m of the source
 const dec = E.decodeRoute(pkg.text);
 const d = (a, b) => Math.hypot((a[0] - b[0]) * 110574, (a[1] - b[1]) * 111320 * Math.cos(a[0] * Math.PI / 180));
@@ -77,9 +99,26 @@ const bigPkg = E.encodeRoute({ distance: 100000, duration: 6000, geometry: { coo
   { lat: 28.6, lng: 78.2, label: 'Far' }, null, 'car', 1);
 assert.ok(bigPkg.points <= E.LIMITS.routePts, 'route points capped: ' + bigPkg.points);
 const manyWays = [];
-for (let i = 0; i < 3000; i++) manyWays.push({ cls: i % 3, geom: Array.from({ length: 12 }, (_, k) => [28.6 + i * 1e-4, 77.2 + k * 3e-4 + (k % 2) * 1e-5]) });
+// 3000 streets laid over the route area (all inside the corridor), far more than the device can hold
+for (let i = 0; i < 3000; i++) manyWays.push({ cls: i % 3, geom: Array.from({ length: 12 }, (_, k) => [lat0 - 0.002 + i * 6e-6, lon0 - 0.002 + k * 8e-4 + (k % 2) * 1e-5]) });
 const wPkg = E.encodeRoute(osrm, dest, manyWays, 'car', 2);
 assert.ok(wPkg.roadPts <= E.LIMITS.roadPts && wPkg.ways <= E.LIMITS.roadWays, `roads capped: ${wPkg.roadPts} pts / ${wPkg.ways} ways`);
+assert.ok(wPkg.roadPts > 1000, 'dense map still sent: ' + wPkg.roadPts);
+// streets far from the route are not sent; a long road crossing the route is cut to the corridor
+const far = [{ cls: 2, geom: [[lat0 + 0.2, lon0], [lat0 + 0.2, lon0 + 0.01]] },
+             { cls: 0, geom: Array.from({ length: 81 }, (_, k) => [lat0 + 0.003, lon0 - 0.04 + k * 0.001]) }];
+const cut = E.encodeRoute(osrm, dest, far, 'car', 3);
+assert.strictEqual(cut.ways, 1, 'far street dropped');
+const wl = cut.text.split('\n').find(l => /^0 /.test(l) && cut.text.indexOf('\nW ') < cut.text.indexOf(l)).split(' ').slice(1).map(Number);
+const xs = wl.filter((_, i) => i % 2 === 0);
+assert.ok(Math.max(...xs) - Math.min(...xs) < 2500, 'crossing road (8 km long) cut to the corridor: ' + (Math.max(...xs) - Math.min(...xs)) + ' m');
 
-console.log(`encoder OK: sample ${pkg.points} pts, ${pkg.steps} steps, ${pkg.ways} ways, ${pkg.text.length} bytes; ` +
+// area budget: buildings stop when full, parks/water always first
+const many = [];
+for (let i = 0; i < 2000; i++) many.push({ kind: 2, geom: U([[i % 40 * 20, Math.floor(i / 40) * 20], [i % 40 * 20 + 12, Math.floor(i / 40) * 20], [i % 40 * 20 + 12, Math.floor(i / 40) * 20 + 12], [i % 40 * 20, Math.floor(i / 40) * 20 + 12]]) });
+many.push(areas[0]);
+const mPkg = E.encodeRoute(osrm, dest, null, 'car', 4, many);
+assert.ok(mPkg.areaPts <= E.LIMITS.areaPts && mPkg.areas <= E.LIMITS.areas, 'areas capped ' + mPkg.areaPts);
+assert.ok(/\nA \d+ \d+\n1 /.test(mPkg.text), 'park comes first');
+console.log(`encoder OK: sample ${pkg.points} pts, ${pkg.steps} steps, ${pkg.ways} ways, ${pkg.areas} areas, ${pkg.text.length} bytes; ` +
   `big route -> ${bigPkg.points} pts (${bigPkg.text.length} B); dense map -> ${wPkg.roadPts} road pts`);

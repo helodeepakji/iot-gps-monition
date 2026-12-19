@@ -24,8 +24,17 @@ struct NavStep {
 struct RoadWay {
   uint16_t start;   // first point in road arrays
   uint8_t len;      // number of points
-  uint8_t cls;      // 0 = major, 1 = medium, 2 = minor
+  uint8_t cls;      // 0 = major, 1 = medium, 2 = minor road, 3 = river/canal, 4 = stream
   int16_t minx, miny, maxx, maxy; // bbox in road units (2 m)
+};
+
+enum AreaKind : uint8_t { AREA_WATER = 0, AREA_GREEN = 1, AREA_BUILDING = 2 };
+
+struct AreaPoly {
+  uint16_t start;   // first point in area arrays
+  uint8_t len;      // number of points (closed ring, last joins first)
+  uint8_t kind;     // AreaKind
+  int16_t minx, miny, maxx, maxy; // bbox in metres
 };
 
 // Read callback: fill up to n bytes, return count (0 = EOF, <0 = error)
@@ -63,12 +72,21 @@ public:
   uint16_t nw;      // road ways
   RoadWay *ways;
 
+  uint16_t nap;     // area points (metres)
+  int16_t *ax, *ay;
+  uint16_t na;      // areas
+  AreaPoly *areas;
+
+  // optional: returns the largest free heap block; areas are skipped if they would
+  // leave less than ~45 KB (Wi-Fi and HTTPS need it). nullptr = no check (PC tests).
+  size_t (*freeHeap)() = nullptr;
+
 private:
   bool parseLine(char *line);
   bool fail(const char *m);
-  enum Sec { SEC_HEAD, SEC_PTS, SEC_STEPS, SEC_WAYS, SEC_DONE } sec;
+  enum Sec { SEC_HEAD, SEC_PTS, SEC_STEPS, SEC_WAYS, SEC_AREAS, SEC_DONE } sec;
   uint32_t want, got;
-  uint16_t waysWanted;
+  uint16_t waysWanted, areasWanted;
   bool sawHeader, sawOrigin, sawEnd;
   char err[48];
 };
