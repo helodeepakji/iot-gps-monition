@@ -7,6 +7,8 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <stdarg.h>
@@ -267,7 +269,7 @@ static void buildStatus(JBuf &j) {
     }
   }
   j.add("},\"trip\":{\"dist\":%.0f,\"mov\":%lu,\"max\":%.1f},", trip.distM, (unsigned long)trip.movingS, trip.maxKmh);
-  j.add("\"ui\":{\"view\":%u,\"zoom\":%u,\"tz\":%d},", app.view, app.zoom, app.tzMin);
+  j.add("\"ui\":{\"view\":%u,\"zoom\":%u,\"theme\":%u,\"tz\":%d},\"bat\":%d,", app.view, app.zoom, app.theme, app.tzMin, app.batteryPct);
   j.add("\"net\":{\"mode\":%u,\"ssid\":", netStatus.mode);
   j.str(netStatus.ssid);
   j.add(",\"ip\":\"%s\",\"rssi\":%d,\"msg\":", netStatus.ip, netStatus.mode == NET_CONNECTED ? (int)WiFi.RSSI() : 0);
@@ -365,11 +367,64 @@ static void handleCmd() {
   bool save = false;
   if (server.hasArg("view")) { int v = server.arg("view").toInt(); if (v >= 0 && v < VIEW_COUNT) { app.view = v; save = true; } }
   if (server.hasArg("zoom")) { int z = server.arg("zoom").toInt(); if (z >= 0 && z < ZOOM_COUNT) { app.zoom = z; save = true; } }
+  if (server.hasArg("theme")) { int t = server.arg("theme").toInt(); if (t >= 0 && t < THEME_COUNT) { app.theme = t; save = true; } }
   if (server.hasArg("tz")) { int tz = server.arg("tz").toInt(); if (tz >= -720 && tz <= 840) { app.tzMin = tz; save = true; } }
   if (server.hasArg("tripreset")) { appResetTrip(); appToast("Trip reset", 0, 2000); }
   if (server.hasArg("toast")) appToast(server.arg("toast").c_str(), 0, 3000);
   if (save) appSaveUi();
   sendJson(200, "{\"ok\":true}");
+}
+
+// ------------------------------------------------------------ Google Maps short links
+// The phone page cannot expand https://maps.app.goo.gl/... links itself (browsers
+// block reading cross-site redirects), so the device does it over the hotspot's
+// internet and returns the full Google Maps URL; the page then reads lat,lng
+// from it. Only Google short-link hosts are accepted (no open proxy).
+static bool isGoogleShortLink(const String &u) {
+  return u.startsWith("https://maps.app.goo.gl/") || u.startsWith("https://goo.gl/maps/") ||
+         u.startsWith("http://maps.app.goo.gl/") || u.startsWith("http://goo.gl/maps/");
+}
+
+static void handleResolve() {
+  netStatus.lastPhoneMs = millis();
+  String url = server.arg("url");
+  url.trim();
+  if (!isGoogleShortLink(url) || url.length() > 200) { sendJson(400, "{\"ok\":false,\"error\":\"Not a Google Maps share link\"}"); return; }
+  if (WiFi.status() != WL_CONNECTED) { sendJson(503, "{\"ok\":false,\"error\":\"Device is not online\"}"); return; }
+  if (ESP.getMaxAllocHeap() < 38000) { sendJson(503, "{\"ok\":false,\"error\":\"Device memory low, end navigation and try again\"}"); return; }
+  if (url.startsWith("http://")) url = "https://" + url.substring(7);
+
+  String loc;
+  int code = 0;
+  for (int hop = 0; hop < 4; hop++) {       // goo.gl -> maps.app.goo.gl -> google.com/maps/...
+    WiFiClientSecure cli;
+    cli.setInsecure();                      // only reading a redirect address, no data is sent
+    HTTPClient http;
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    http.setConnectTimeout(6000);
+    http.setTimeout(6000);
+    http.setUserAgent("curl/8.5.0");        // Google answers plain clients with a 302 instead of a JS page
+    const char *keys[] = {"Location"};
+    if (!http.begin(cli, url)) break;
+    http.collectHeaders(keys, 1);
+    code = http.GET();
+    loc = http.header("Location");
+    http.end();
+    if (code < 300 || code >= 400 || !loc.length()) break;
+    url = loc;
+    if (!isGoogleShortLink(url)) break;     // reached the real Google Maps address
+  }
+  if (!loc.length() || isGoogleShortLink(url)) {
+    JBuf j(jsonBuf, sizeof(jsonBuf));
+    j.add("{\"ok\":false,\"error\":\"Could not open the link (HTTP %d)\"}", code);
+    sendJson(502, jsonBuf);
+    return;
+  }
+  JBuf j(jsonBuf, sizeof(jsonBuf));
+  j.add("{\"ok\":true,\"url\":");
+  j.str(url.c_str());
+  j.add("}");
+  sendJson(200, jsonBuf);
 }
 
 static void handleWifiGet() {
@@ -461,6 +516,7 @@ void netBegin() {
   server.on("/api/wifi", HTTP_POST, handleWifiAdd);
   server.on("/api/wifi/forget", HTTP_POST, handleWifiForget);
   server.on("/api/scan", HTTP_GET, handleScan);
+  server.on("/api/resolve", HTTP_GET, handleResolve);
   // captive-portal probes (Android, iOS, Windows)
   const char *probes[] = {"/generate_204", "/gen_204", "/hotspot-detect.html", "/library/test/success.html",
                           "/connecttest.txt", "/ncsi.txt", "/redirect", "/canonical.html", "/success.txt"};

@@ -27,12 +27,13 @@ const osrm = {
 const overpass = { elements: [
   { type: 'way', tags: { highway: 'primary' }, geometry: [{ lat: 28.612, lon: 77.228 }, { lat: 28.621, lon: 77.228 }] },
   { type: 'way', tags: { highway: 'residential' }, geometry: [{ lat: 28.615, lon: 77.226 }, { lat: 28.615, lon: 77.233 }, { lat: 28.616, lon: 77.234 }] },
+  { type: 'way', tags: { leisure: 'park' }, geometry: [{ lat: 28.613, lon: 77.230 }, { lat: 28.613, lon: 77.232 }, { lat: 28.615, lon: 77.232 }, { lat: 28.615, lon: 77.230 }, { lat: 28.613, lon: 77.230 }] },
 ] };
 
 let status = {
   fw: '2.0.0', up: 100, heap: 80000,
   gps: { fix: true, lat: start[0], lng: start[1], spd: 25, crs: 0, crsOk: true, alt: 216, hdop: 0.9, sats: 9, view: 11, chars: 9999, baud: 38400, hz: 5 },
-  nav: { route: false }, trip: { dist: 0, mov: 0, max: 0 }, ui: { view: 0, zoom: 0, tz: 330 },
+  nav: { route: false }, trip: { dist: 0, mov: 0, max: 0 }, ui: { view: 0, zoom: 0, theme: 1, tz: 330 },
   net: { mode: 1, ssid: 'Phone', ip: '192.168.43.27', rssi: -48, msg: '' },
 };
 const calls = [];
@@ -41,8 +42,12 @@ const uploads = [];
 function respond(body, code = 200) {
   return Promise.resolve({ ok: code === 200, status: code, json: () => Promise.resolve(body), text: () => Promise.resolve(typeof body === 'string' ? body : JSON.stringify(body)) });
 }
+const posts = [];
 function fakeFetch(url, opts = {}) {
   url = String(url); calls.push(url);
+  if (opts.body && url.startsWith('/api/cmd')) posts.push(String(opts.body));
+  if (url.startsWith('/api/resolve')) return respond({ ok: true, url: 'https://www.google.com/maps/place/Hawa+Mahal/@26.92,75.82,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d26.9239363!4d75.8267438!16s' });
+  if (url.includes('photon.komoot.io')) return respond({ features: [{ geometry: { coordinates: [77.2301, 28.6201] }, properties: { name: 'India Gate Lawns', city: 'New Delhi' } }] });
   if (url.startsWith('/api/status')) return respond(status);
   if (url.startsWith('/api/trail')) return respond([]);
   if (url.startsWith('/api/wifi')) return respond({ saved: ['Phone'], ssid: 'Phone', connected: true });
@@ -99,6 +104,7 @@ const w = dom.window, $ = id => w.document.getElementById(id);
   assert.ok(pkg.startsWith('BGR1\n') && pkg.trim().endsWith('E'));
   assert.ok(/\nS 4\n/.test(pkg), 'depart, right, left, arrive');
   assert.ok(/\nW 2 5\n/.test(pkg), 'street map included: ' + (pkg.match(/\nW .*/) || [''])[0]);
+  assert.ok(/\nA 1 4\n1 /.test(pkg), 'park included: ' + (pkg.match(/\nA .*/) || [''])[0]);
   assert.ok(/^D 28\.62\d+ 77\.23\d+ India Gate$/m.test(pkg));
   fs.writeFileSync('/tmp/web_upload.txt', pkg);
   assert.ok(/India Gate/.test(w.localStorage.getItem('bgps.recent')), 'recent destination stored');
@@ -114,6 +120,28 @@ const w = dom.window, $ = id => w.document.getElementById(id);
   await sleep(1500);
   assert.strictEqual(uploads.length, 2, 're-route is rate limited');
 
+  // round display theme picker
+  assert.ok($('themes').querySelector('button[data-t="1"]').classList.contains('on'), 'current theme shown');
+  $('themes').querySelector('button[data-t="2"]').click();
+  await sleep(50);
+  assert.ok(posts.some(b => /theme=2/.test(b)), 'theme sent to device');
+  // pasted Google Maps short link -> expanded by the device -> exact pin
+  $('q').value = 'Hawa Mahal\nhttps://maps.app.goo.gl/AbC123xyz';
+  $('searchForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+  for (let i = 0; i < 20 && !$('results').querySelector('button'); i++) await sleep(50);
+  assert.ok(calls.some(u => u.startsWith('/api/resolve?url=https%3A%2F%2Fmaps.app.goo.gl')), 'short link sent to device');
+  const hm = $('results').querySelector('button');
+  assert.ok(hm && /Hawa Mahal/.test(hm.textContent) && /26\.923936/.test(hm.textContent), 'google place listed: ' + (hm && hm.textContent));
+  const before = uploads.length;
+  hm.click();
+  for (let i = 0; i < 40 && uploads.length === before; i++) await sleep(50);
+  assert.ok(/^D 26\.9239363 75\.8267438 Hawa Mahal$/m.test(uploads[uploads.length - 1]), 'destination from Google link');
+  // text search shows both Nominatim and Photon results
+  $('q').value = 'India Gate';
+  $('searchForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+  await sleep(150);
+  const labels = [...$('results').querySelectorAll('.txt')].map(e => e.firstChild.textContent);
+  assert.deepStrictEqual(labels, ['India Gate', 'India Gate Lawns'], 'merged results ' + labels);
   console.log(`webapp OK: ${calls.length} requests, upload ${uploads[0].length} bytes`);
   process.exit(0);
 })().catch(e => { console.error('FAIL', e.message); process.exit(1); });

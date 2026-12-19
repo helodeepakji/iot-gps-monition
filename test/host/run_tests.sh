@@ -8,6 +8,9 @@ cd "$(dirname "$0")/../.."
 echo "== route encoder (phone side)"
 node test/host/encode_test.js
 
+echo "== Google Maps link / coordinates parser"
+node test/host/locparse_test.js
+
 echo "== phone app end-to-end (jsdom)"
 if node -e "require('jsdom')" 2>/dev/null; then node test/host/webapp_test.js; else echo "skipped (npm i jsdom)"; fi
 

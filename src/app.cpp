@@ -59,6 +59,7 @@ void appToast(const char *msg, uint16_t color, uint32_t ms) {
 void appSaveUi() {
   prefs.putUChar("view", app.view);
   prefs.putUChar("zoom", app.zoom);
+  prefs.putUChar("theme", app.theme);
   prefs.putShort("tz", app.tzMin);
 }
 
@@ -71,12 +72,27 @@ void appResetTrip() {
   prefs.putFloat("tripM", 0);
 }
 
+static size_t heapBlock() { return (size_t)ESP.getMaxAllocHeap(); }
+
+// Li-ion voltage -> percent (resting voltage, rough)
+static int8_t batteryPercent(float v) {
+  static const float V[] = {3.30f, 3.50f, 3.62f, 3.70f, 3.76f, 3.82f, 3.90f, 4.00f, 4.10f, 4.20f};
+  static const float P[] = {0, 5, 15, 30, 45, 60, 72, 84, 94, 100};
+  if (v <= V[0]) return 0;
+  for (int i = 1; i < 10; i++)
+    if (v < V[i]) return (int8_t)lroundf(P[i - 1] + (P[i] - P[i - 1]) * (v - V[i - 1]) / (V[i] - V[i - 1]));
+  return 100;
+}
+
 void appBegin() {
+  route.freeHeap = heapBlock;   // skip parks/buildings if they would starve Wi-Fi
   prefs.begin("bikegps", false);
   app.view = prefs.getUChar("view", VIEW_NAV);
   if (app.view >= VIEW_COUNT || app.view == VIEW_CONNECT) app.view = VIEW_NAV;
   app.zoom = prefs.getUChar("zoom", 0);
   if (app.zoom >= ZOOM_COUNT) app.zoom = 0;
+  app.theme = prefs.getUChar("theme", THEME_NIGHT);
+  if (app.theme >= THEME_COUNT) app.theme = THEME_NIGHT;
   app.tzMin = prefs.getShort("tz", 330);
   app.lastLat = prefs.getDouble("lat", 0);
   app.lastLon = prefs.getDouble("lon", 0);
@@ -141,6 +157,16 @@ static float angleDiff(float a, float b) { // shortest signed a - b
 
 void appTick() {
   uint32_t now = millis();
+#if BATTERY_PIN >= 0
+  static uint32_t lastBat = 0;
+  static float vBat = 0;
+  if (now - lastBat >= 2000 || !lastBat) {
+    lastBat = now ? now : 1;
+    float v = analogReadMilliVolts(BATTERY_PIN) * BATTERY_DIVIDER / 1000.0f;
+    vBat = vBat == 0 ? v : vBat + (v - vBat) * 0.2f;
+    app.batteryPct = vBat > 2.5f ? batteryPercent(vBat) : -1;   // nothing connected -> hide
+  }
+#endif
   // moving time, once per second
   if (now - lastMoveTick >= 1000) {
     lastMoveTick = now;

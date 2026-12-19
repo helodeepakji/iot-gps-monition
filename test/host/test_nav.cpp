@@ -37,7 +37,19 @@ int main(int argc, char **argv) {
   std::string txt = readFile("test/host/sample_route.txt");
   Route r;
   CHECK(loadStr(r, txt));
-  CHECK(r.loaded && r.np == 6 && r.ns == 5 && r.nw == 30);
+  CHECK(r.loaded && r.np == 6 && r.ns == 5 && r.nw == 31);
+  {  // river + parks / water / buildings
+    bool river = false; int kinds[3] = {0, 0, 0};
+    for (int i = 0; i < r.nw; i++) river |= r.ways[i].cls == 3;
+    for (int i = 0; i < r.na; i++) kinds[r.areas[i].kind]++;
+    CHECK(river && r.na == 358 && kinds[AREA_WATER] == 1 && kinds[AREA_GREEN] == 1 && kinds[AREA_BUILDING] == 356);
+    const AreaPoly &lake = r.areas[1];
+    CHECK(lake.kind == AREA_WATER && lake.len >= 8 && lake.maxx - lake.minx > 120 && lake.maxx - lake.minx < 150);
+    // low memory: parks/buildings are skipped, the route itself still loads
+    Route low;
+    low.freeHeap = []() -> size_t { return 30000; };
+    CHECK(loadStr(low, txt) && low.loaded && low.na == 0 && low.nw == 31);
+  }
   CHECK(std::fabs(r.total - 2004) < 5);            // 600+400+354+350+300
   CHECK(strcmp(r.destName, "Cafe Coffee Day, Connaught Place") == 0);
   CHECK(r.steps[1].angle == 90 && std::fabs(r.steps[1].at - 600) < 1);

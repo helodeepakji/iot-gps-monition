@@ -22,6 +22,7 @@ survives power cuts.
 | GC9A01 RST | GPIO 4 |
 | GC9A01 VCC / GND / BL | 3V3 / GND / 3V3 |
 | Button | on-board **BOOT** button (GPIO 9), nothing to wire |
+| Battery % (optional) | battery + → 100 kΩ → GPIO 4 → 100 kΩ → GND, and move display RST to GPIO 10 (see `config.h`) |
 | Battery | charger module (e.g. TP4056) OUT+ → 5V pin, OUT- → GND |
 
 The firmware switches the GPS to 38400 baud / 5 Hz updates and the "automotive"
@@ -55,11 +56,28 @@ From then on the device joins the hotspot automatically each time you power it o
 
 ## Navigating
 
-On the phone page: search a place (or paste `lat,lng`, tap a recent place, or
-long-press the map) and pick it. The phone then:
+On the phone page, choose the destination in any of these ways:
+
+- **Search** a place. Suggestions appear while you type; results come from two
+  free services together (Nominatim + Photon) and are shown as numbered pins on the map.
+- **Paste from Google Maps** when a place is missing from OpenStreetMap: in the
+  Google Maps app open the place, tap *Share → Copy link*, and paste it in the
+  search box (or tap *Find in Google Maps ↗* first). Short `maps.app.goo.gl` links
+  are expanded by the device itself, so it needs internet through the hotspot.
+  Copied coordinates (`28.6129, 77.2295` or `28°36'46"N 77°13'46"E`) work too.
+- **Pick on map**: drag the map under the red pin and tap *Navigate here*
+  (long-press on the map also works).
+- Tap a **recent place**.
+
+The phone map has four styles: Google, Satellite, OSM and Dark. None of them
+needs an API key (Leaflet loads the map tiles directly). If a style is blocked on
+your network, the page shows OSM instead.
+
+The phone then:
 
 1. gets a route from OSRM (Motorbike = car profile, or Bicycle),
-2. downloads the streets around the route from OpenStreetMap (Overpass),
+2. downloads the map around the route from OpenStreetMap (Overpass): streets, rivers,
+   parks, lakes and (for routes under 12 km) buildings,
 3. simplifies everything to fit the device memory and uploads it (a few KB to ~100 KB).
 
 The phone needs mobile data for this step only. If you go off route and the page
@@ -73,6 +91,16 @@ is open, it plans a new route and sends it automatically (at most every 20 s).
 | **Overview** | Whole route north-up, start, destination and your position. |
 | **Dash** | Speed gauge, clock, trip distance, moving time, average, max, altitude, satellites. |
 | **QR** | Address of the phone app (or the setup hotspot details). |
+
+The **Map** screen looks like a phone navigation app: GPS status row, green turn
+banner (arrow, distance, street), dark map with streets, buildings, green parks and
+blue water, glowing blue route, speed badge, and a "12 min · 1.8 km · 14:32" bar
+with the battery level under it. If the device is short of memory, parks and
+buildings are skipped and the route still loads.
+
+**Map themes** (phone page → *Round display*): Auto (Day in daylight, Night after
+dark, by the GPS clock), Night, Day, Navy, AMOLED (pure black) and Contrast (for
+bright sun). The choice is saved on the device.
 
 Button: **short press** = next screen, **hold 1 s** = zoom (Auto, 80 m, 150 m,
 300 m, 600 m, 1.2 km), **hold 6 s** = Wi-Fi setup hotspot. The two dots on the

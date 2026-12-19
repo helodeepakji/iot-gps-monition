@@ -6,7 +6,7 @@
 //  LCD   : 1.28" round GC9A01 240x240 (SPI)
 // =====================================================================
 
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "2.2.0"
 
 // ---------------- GPS ----------------
 #define GPS_RX_PIN 5          // ESP RX  <- GPS TX
@@ -28,6 +28,13 @@
 //   hold 6 s     : start Wi-Fi setup hotspot
 #define BUTTON_PIN 9
 
+// ---------------- Battery level (optional) ----------------
+// All ADC pins of the Super Mini (GPIO0-4) are used by the display. To show the
+// battery %: move the display RST wire from GPIO4 to GPIO10 (set TFT_RST 10),
+// connect battery + -> 100k -> GPIO4 -> 100k -> GND, and set BATTERY_PIN 4.
+#define BATTERY_PIN     -1        // -1 = not wired, battery % hidden
+#define BATTERY_DIVIDER 2.0f      // (R1 + R2) / R2
+
 // ---------------- Wi-Fi ----------------
 #define HOSTNAME        "bikegps"     // http://bikegps.local
 #define AP_SSID_PREFIX  "BikeGPS-"    // setup hotspot: BikeGPS-XXXX
@@ -42,6 +49,8 @@
 #define MAX_ROUTE_STEPS  200
 #define MAX_ROAD_POINTS  4500
 #define MAX_ROAD_WAYS    1200
+#define MAX_AREA_POINTS  3500   // parks, water, buildings (filled shapes)
+#define MAX_AREAS        700
 
 #define ROUTE_FILE "/route.txt"
 #define ROUTE_TMP  "/route.tmp"
