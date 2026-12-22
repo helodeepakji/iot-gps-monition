@@ -53,6 +53,7 @@ button{cursor:pointer}
 .btn{padding:10px 14px;border-radius:11px;border:0;background:var(--go);color:#04210f;font-weight:800;white-space:nowrap}
 .btn.alt{background:var(--panel);color:var(--text);border:1px solid var(--line)}
 .btn.danger{background:none;color:var(--bad);border:1px solid var(--line)}
+a.btn{text-align:center}
 .btn.sm{padding:6px 10px;font-size:12.5px;border-radius:9px}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 #results{margin-top:8px;border-radius:10px;overflow:hidden}
@@ -196,13 +197,20 @@ button{cursor:pointer}
         <button class="btn alt sm" id="setPos" type="button">📍 I am here…</button>
       </div>
       <div id="phoneHelp" style="display:none">
-        <div class="hint">This page can't read the phone's GPS directly (browsers allow that only on https). On <b>Android</b>, use the free app <b>GPSLogger</b> (F-Droid, by mendhak). It also works with the screen off.<br>
+        <div class="hint">Browsers share the phone's GPS only with a secure (https) page. The device has one, with its own certificate, so the browser shows a <b>warning the first time</b>:<br>
+          <b>Chrome:</b> Advanced → Proceed. <b>iPhone:</b> Show Details → visit this website.<br>
+          Then tap <b>Allow</b> for location.</div>
+        <div class="tools"><a class="btn sm" id="secureLink" style="text-decoration:none">Open the secure page</a></div>
+        <div class="msg err" id="secureMsg"></div>
+        <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">Screen off while riding? (Android app)</summary>
+        <div class="hint">A web page can read the GPS only while it is open with the screen on. The free app <b>GPSLogger</b> (F-Droid, by mendhak) also works with the screen off.<br>
           1. Logging details → <b>Log to custom URL</b>: on. Paste this as the URL, method GET:</div>
         <input id="gpsUrl" class="field" readonly style="margin-top:8px;font-size:12px">
         <div class="tools"><button class="btn sm" id="gpsCopy" type="button">Copy URL</button></div>
         <div class="hint">2. Performance → logging interval <b>1 second</b>, and keep GPS on between fixes.<br>
           3. Allow location "all the time", then press <b>Start logging</b>.<br>
           If the device gets a new address, copy the URL again.</div>
+        </details>
       </div>
     </div>
 
@@ -453,6 +461,9 @@ function decodeRoute(text) {
   return { dest, latlngs };
 }
 // ==ENCODER-END==
+
+// the secure connection takes device memory, so send a lighter street map with it
+if (typeof location !== 'undefined' && location.protocol === 'https:') Object.assign(LIMITS, { roadPts: 2800, roadWays: 700, areaPts: 1200, areas: 200 });
 
 // ---------- formatting ----------
 function fmtDist(m) {
@@ -931,7 +942,18 @@ async function fetchMap(osrm) {
   }
   throw lastErr;
 }
+// Over https the device has a small receive buffer (TLS_IN in src/tls_proxy.cpp): send pieces of 4 KB
+async function uploadParts(text, onProgress) {
+  const N = 4096;                              // the package is ASCII, so characters = bytes
+  for (let off = 0; ; off += N) {
+    const last = off + N >= text.length;
+    const j = await fetchJson(`/api/route/part?off=${off}${last ? '&last=1' : ''}`, { method: 'POST', body: text.slice(off, off + N), headers: { 'Content-Type': 'text/plain' } }, 20000);
+    onProgress(Math.min(1, (off + N) / text.length));
+    if (last) return j;
+  }
+}
 function upload(text, onProgress) {
+  if (location.protocol === 'https:') return uploadParts(text, onProgress);
   return new Promise((resolve, reject) => {
     const fd = new FormData(); fd.append('route', new Blob([text], { type: 'text/plain' }), 'route.txt');
     const x = new XMLHttpRequest(); x.open('POST', '/api/route'); x.timeout = 30000;
@@ -1029,6 +1051,8 @@ function renderPosition(s) {
   const host = s.net.ip || location.host;
   const url = `http://${host}/api/gps?lat=%LAT&lon=%LON&spd=%SPD&dir=%DIR&acc=%ACC&alt=%ALT&ts=%TIMESTAMP`;
   if ($('gpsUrl').value !== url) $('gpsUrl').value = url;
+  $('secureLink').href = `https://${host}/?gps=1`;
+  $('secureMsg').textContent = s.net.https === false ? 'The device is short of memory. End navigation, then open the secure page.' : '';
 }
 async function setStart(lat, lng) {
   try {
@@ -1037,24 +1061,71 @@ async function setStart(lat, lng) {
     msg('Start position saved. Now choose a destination.', 'good');
   } catch (e) { msg('Could not reach the device.', 'err'); }
 }
-let geoWatch = null, geoBusy = false;
-function sendPhonePos(p) {
+// The phone's own GPS, live (https page only). About one position a second goes to the device.
+let geoWatch = null, geoBusy = false, geoLast = null, geoSent = 0, geoTimer = null, wakeLock = null;
+function withMotion(p) {             // some phones leave out speed and heading: work them out from the last position
+  const c = p.coords, o = { lat: c.latitude, lng: c.longitude, acc: c.accuracy, alt: c.altitude, spd: c.speed, dir: c.heading, t: p.timestamp };
+  if (o.dir != null && isNaN(o.dir)) o.dir = null;
+  const l = geoLast, dt = l ? (o.t - l.t) / 1000 : 0;
+  if (o.spd == null && l && dt > 0.5 && dt < 10) {
+    const d = haversine([l.lat, l.lng], [o.lat, o.lng]);
+    o.spd = d > Math.max(3, o.acc / 4) ? d / dt : 0;
+  }
+  if (o.dir == null && l && o.spd > 1.5) {
+    const r = Math.PI / 180, y = Math.sin((o.lng - l.lng) * r) * Math.cos(o.lat * r);
+    const x = Math.cos(l.lat * r) * Math.sin(o.lat * r) - Math.sin(l.lat * r) * Math.cos(o.lat * r) * Math.cos((o.lng - l.lng) * r);
+    if (x || y) o.dir = (Math.atan2(y, x) / r + 360) % 360;
+  }
+  return o;
+}
+function sendGeo(o, still) {
   if (geoBusy) return;               // never queue: only the newest position matters
-  geoBusy = true;
-  const c = p.coords, d = { lat: c.latitude.toFixed(7), lon: c.longitude.toFixed(7), acc: c.accuracy.toFixed(1), ts: Math.floor(p.timestamp / 1000) };
-  if (c.speed != null) d.spd = c.speed.toFixed(2);
-  if (c.heading != null && !isNaN(c.heading)) d.dir = c.heading.toFixed(1);
-  if (c.altitude != null) d.alt = c.altitude.toFixed(0);
+  geoBusy = true; geoSent = Date.now();
+  const d = { lat: o.lat.toFixed(7), lon: o.lng.toFixed(7), acc: o.acc.toFixed(1), ts: Math.floor(o.t / 1000) };
+  if (!still && o.spd != null) d.spd = o.spd.toFixed(2);
+  if (!still && o.dir != null) d.dir = o.dir.toFixed(1);
+  if (o.alt != null) d.alt = o.alt.toFixed(0);
   post('/api/gps', d).catch(() => {}).then(() => { geoBusy = false; });
 }
+function onPhonePos(p) {
+  const first = !geoLast, o = withMotion(p);
+  geoLast = o;
+  if (o.acc > 100) {                 // Wi-Fi / cell-tower position: enough to plan a route, not to navigate
+    msg(`Rough position (±${Math.round(o.acc)} m). Waiting for the phone's GPS, go near a window or outdoors.`);
+    if (first && !(status && status.gps.fix)) post('/api/gps', { src: 'map', lat: o.lat.toFixed(7), lon: o.lng.toFixed(7) }).catch(() => {});
+    return;
+  }
+  if (/^Rough position|^Starting the phone/.test($('msg').textContent)) msg('Phone GPS is live. Choose a destination. Keep this page open and the screen on.', 'good');
+  sendGeo(o);
+}
+async function keepAwake() {
+  try { if (geoWatch != null && navigator.wakeLock && !document.hidden) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+document.addEventListener('visibilitychange', keepAwake);   // the lock is lost when the page is hidden
+function stopPhoneGps() {
+  if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
+  clearInterval(geoTimer); geoWatch = null; geoLast = null;
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  $('phoneGps').textContent = '📱 Use phone GPS';
+}
+function startPhoneGps() {
+  msg('Starting the phone GPS…');
+  geoWatch = navigator.geolocation.watchPosition(onPhonePos, e => {
+    if (e.code === 1) { stopPhoneGps(); msg('Location is blocked. Allow it for this page (icon left of the address) and turn on Location on the phone.', 'err'); }
+    else if (!geoLast) msg('The phone has no position yet. Turn on Location and go near a window or outdoors.', 'err');
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  // A phone that stands still may stop reporting; repeat for a while so the device keeps its fix
+  geoTimer = setInterval(() => { if (geoLast && geoLast.acc <= 100 && Date.now() - geoSent > 3000 && Date.now() - geoLast.t < 30000) sendGeo(geoLast, true); }, 1000);
+  $('phoneGps').textContent = '📱 Stop phone GPS';
+  keepAwake();
+}
 $('phoneGps').onclick = () => {
-  if (geoWatch != null) { navigator.geolocation.clearWatch(geoWatch); geoWatch = null; $('phoneGps').textContent = '📱 Use phone GPS'; return; }
+  if (geoWatch != null) { stopPhoneGps(); localStorage.removeItem('bgps.phoneGps'); msg('Phone GPS stopped.'); return; }
   if (!window.isSecureContext || !navigator.geolocation) {
     const h = $('phoneHelp'); h.style.display = h.style.display === 'none' ? '' : 'none'; return;
   }
-  geoWatch = navigator.geolocation.watchPosition(sendPhonePos, e => { msg('Phone location: ' + e.message, 'err'); }, { enableHighAccuracy: true, maximumAge: 0 });
-  $('phoneGps').textContent = '📱 Stop phone GPS';
-  msg('Sending the phone position. Keep this page open and the screen on.');
+  localStorage.setItem('bgps.phoneGps', '1');
+  startPhoneGps();
 };
 $('setPos').onclick = () => { if (!map) { msg('The map could not load, so you cannot pick on it.', 'err'); return; } setPicking(true, true); };
 $('gpsCopy').onclick = () => {       // navigator.clipboard is https-only
@@ -1090,6 +1161,10 @@ $('wifiForm').addEventListener('submit', async e => {
 // ---------- start ----------
 post('/api/cmd', { tz: -new Date().getTimezoneOffset() }).catch(() => {});
 loadTrail(); loadWifi(); poll();
+if (window.isSecureContext && navigator.geolocation && location.protocol === 'https:') {   // came from "Open the secure page", or used it before
+  if (new URLSearchParams(location.search).has('gps')) localStorage.setItem('bgps.phoneGps', '1');
+  if (localStorage.getItem('bgps.phoneGps')) startPhoneGps();
+}
 </script>
 </body>
 </html>

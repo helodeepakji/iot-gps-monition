@@ -25,6 +25,10 @@ if [ -n "$TGPS" ]; then
   /tmp/bikegps_test_gps
 else echo "skipped (run 'pio run' once to download TinyGPSPlus)"; fi
 
+echo "== https page + live phone GPS in Chrome"
+if python3 -c "import playwright" 2>/dev/null && command -v google-chrome >/dev/null && [ -f /usr/include/mbedtls/ssl.h ]; then python3 test/host/https_test.py
+else echo "skipped (needs playwright, google-chrome, libmbedtls-dev)"; fi
+
 echo "== round display preview (writes /tmp/preview_*.ppm)"
 LGFX=$(ls -d .pio/libdeps/*/LovyanGFX/src 2>/dev/null | head -1 || true)
 if [ -z "$LGFX" ]; then echo "skipped (run 'pio run' once to download LovyanGFX)"; exit 0; fi

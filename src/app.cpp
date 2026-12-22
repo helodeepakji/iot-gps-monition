@@ -1,6 +1,7 @@
 #include "app.h"
 #include "config.h"
 #include "gps.h"
+#include "https.h"
 #include <LittleFS.h>
 #include <Preferences.h>
 
@@ -35,6 +36,8 @@ static int fsRead(void *ctx, uint8_t *buf, int n) {
 bool appLoadRouteFile(const char *path, char *errOut, size_t errLen) {
   File f = LittleFS.open(path, "r");
   if (!f) { snprintf(errOut, errLen, "file missing"); route.clear(); return false; }
+  // Leave room for the https page (phone GPS). Once it runs, it already has its memory.
+  route.reserveAreas = httpsActive() ? 20000 : 45000;
   bool ok = route.load(fsRead, &f);
   f.close();
   nav.reset();

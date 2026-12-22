@@ -1,0 +1,6 @@
+{
+  "name": "bearssl",
+  "version": "0.6.0",
+  "description": "The parts of BearSSL (https://bearssl.org, MIT license) needed for a small TLS 1.2 server. Files unchanged from github.com/arduino-libraries/ArduinoBearSSL c2655703.",
+  "license": "MIT"
+}

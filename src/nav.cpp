@@ -216,6 +216,8 @@ bool Route::parseLine(char *line) {
     if (nways <= 0 || npts <= 0) return true;
     if (nways > MAX_ROAD_WAYS) nways = MAX_ROAD_WAYS;
     if (npts > MAX_ROAD_POINTS) npts = MAX_ROAD_POINTS;
+    size_t need = (size_t)npts * 4 + (size_t)nways * sizeof(RoadWay);
+    if (freeHeap && freeHeap() < need + reserveRoads) { sec = SEC_DONE; return true; }
     rx = (int16_t *)malloc(npts * sizeof(int16_t));
     ry = (int16_t *)malloc(npts * sizeof(int16_t));
     ways = (RoadWay *)malloc(nways * sizeof(RoadWay));
@@ -234,7 +236,7 @@ bool Route::parseLine(char *line) {
     if (nar > MAX_AREAS) nar = MAX_AREAS;
     if (npts > MAX_AREA_POINTS) npts = MAX_AREA_POINTS;
     size_t need = (size_t)npts * 4 + (size_t)nar * sizeof(AreaPoly);
-    if (freeHeap && freeHeap() < need + 45000) { sec = SEC_DONE; return true; }
+    if (freeHeap && freeHeap() < need + reserveAreas) { sec = SEC_DONE; return true; }
     ax = (int16_t *)malloc(npts * sizeof(int16_t));
     ay = (int16_t *)malloc(npts * sizeof(int16_t));
     areas = (AreaPoly *)malloc(nar * sizeof(AreaPoly));

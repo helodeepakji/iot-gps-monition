@@ -12,6 +12,7 @@
 #include "app.h"
 #include "gps.h"
 #include "net.h"
+#include "https.h"
 #include "ui.h"
 
 // ---------------------------------------------------------------- button
@@ -105,6 +106,7 @@ void setup() {
   appBegin();
   gpsBegin();
   uiSplash("v" FW_VERSION, "Starting Wi-Fi...");
+  httpsBegin();
   netBegin();
   Serial.printf("[BOOT] Bike GPS v%s, free heap %u\n", FW_VERSION, (unsigned)ESP.getFreeHeap());
 }
@@ -116,6 +118,7 @@ void loop() {
   if (gpsPoll()) appOnFix();
   appTick();
   netLoop();
+  httpsLoop();
   handleButton();
   handleSerial();
 
