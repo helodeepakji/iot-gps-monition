@@ -128,6 +128,12 @@ void loop() {
     uiRender();
     if (gpsPoll()) appOnFix(); // drain UART right after the (slow) frame push
   }
+  static int8_t lastSource = -1;    // 0 = module, 1 = phone
+  if (gpsData.fix && gpsData.phone != lastSource) {
+    lastSource = gpsData.phone;
+    appToast(gpsData.phone ? "Using phone GPS" : "Using GPS module", 0x2E8A, 2500);
+    Serial.printf("[GPS] position from the %s\n", gpsData.phone ? "phone" : "module");
+  }
   static GpsDiag lastDiag = GPS_FIXED;
   if (gpsData.diag != lastDiag) { lastDiag = gpsData.diag; Serial.printf("[GPS] %s\n", gpsDiagText()); }
   delay(1);
