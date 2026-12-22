@@ -121,8 +121,21 @@ Open the phone page → *Position*, or type `GPS?` in the serial monitor (115200
 ### Use the phone's GPS instead (live)
 
 The phone finds its position (GPS, helped by the mobile network) and sends it to the
-device about once a second over the hotspot. The device uses it whenever the module has
-no fix, so navigation works even with no GPS module connected.
+device about once a second over the hotspot, so navigation works even with no GPS module
+connected.
+
+**The device switches between module and phone by itself:**
+
+| Situation | Used |
+|---|---|
+| Module has a good signal | GPS module |
+| Module has no fix, or is unplugged | phone, at once |
+| Module is weak (HDOP over 5) and the phone is clearly more accurate | phone, after 5 s |
+| Module signal is good again (HDOP 3 or less) | GPS module, after 5 s |
+| Phone page closed or phone out of reach | GPS module, after 6 s |
+
+The round display shows *Using phone GPS* or *Using GPS module* at every change.
+The phone can take over only while its secure page is open (or GPSLogger is running).
 
 1. Phone page → *Position* → **Use phone GPS** → **Open the secure page**.
 2. The browser warns once, because the device made its own certificate. Chrome:
@@ -210,7 +223,7 @@ bash test/host/run_tests.sh
 
 - `encode_test.js` – route encoder: simplification, turn angles, ASCII names, size limits
 - `webapp_test.js` – phone page in jsdom: search → route → streets → upload → auto re-route
-- `test_gps.cpp` – module diagnosis, baud search and phone backup against a simulated module
+- `test_gps.cpp` – module diagnosis, baud search and automatic module/phone switching against a simulated module
 - `test_nav.cpp` – device parser and navigator: next turn, distance left, off-route, arrival, bad files
 - `https_test.py` – real Chrome against the device's HTTPS code: certificate warning, live phone GPS, route upload, re-route (needs `playwright`, `google-chrome`, `libmbedtls-dev`)
 - `preview.cpp` – renders every screen with the real UI code to `/tmp/preview_*.ppm`

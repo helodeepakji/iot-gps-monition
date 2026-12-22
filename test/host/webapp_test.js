@@ -144,7 +144,7 @@ const w = dom.window, $ = id => w.document.getElementById(id);
   assert.deepStrictEqual(labels, ['India Gate', 'India Gate Lawns'], 'merged results ' + labels);
 
   // GPS module broken, phone position used instead
-  assert.ok(/Using the GPS module/.test($('posMsg').textContent), $('posMsg').textContent);
+  assert.ok(/using the GPS module/.test($('posMsg').textContent), $('posMsg').textContent);
   const okGps = status.gps;
   status.gps = { ...okGps, fix: false, diag: 0, phone: false, chars: 0 };
   await sleep(1200);

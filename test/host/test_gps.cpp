@@ -14,6 +14,7 @@ static std::string tx;
 static uint32_t modBaud = 9600;
 static bool modOn = true, modFix = false, modUbx = true;
 static uint32_t modNext = 0;
+static const char *modHdop = "0.9";
 
 UsbSerial Serial;
 uint32_t millis() { return clockMs; }
@@ -33,7 +34,7 @@ static void step(uint32_t ms) {
     std::string s;
     if (modFix) {
       s = nmea("GPRMC,101500.00,A,2836.7740,N,07713.7700,E,10.0,090.0,221226,,,A") +
-          nmea("GPGGA,101500.00,2836.7740,N,07713.7700,E,1,08,0.9,216.0,M,0,M,,");
+          nmea(std::string("GPGGA,101500.00,2836.7740,N,07713.7700,E,1,08,") + modHdop + ",216.0,M,0,M,,");
     } else {
       s = nmea("GPRMC,,V,,,,,,,,,,N") + nmea("GPGGA,,,,,,0,00,99.99,,,,,,") + nmea("GPGSV,1,1,03,02,,,20,05,,,18,12,,,15");
     }
@@ -85,13 +86,28 @@ int main() {
   run(11000);
   CHECK(!gpsData.fix && !gpsData.phone && gpsData.speedKmh == 0);
 
-  // 4. module gets its fix: it wins over the phone
-  gpsPhoneFix(28.70, 77.30, 10, 45, 6, 210, 0);
+  // 4. module gets a good fix: it wins over the phone after a few seconds
+  auto both = [](int s, float acc) { int sw = 0; for (int i = 0; i < s; i++) { bool p = gpsData.phone; gpsPhoneFix(28.70, 77.30, 10, 45, acc, 210, 0); run(1000); sw += p != gpsData.phone; } return sw; };
+  both(2, 6); CHECK(gpsData.phone);
   modFix = true;
-  run(3000);
+  both(3, 6); CHECK(gpsData.fix && gpsData.phone);          // not on the first weak second
+  both(6, 6);
   CHECK(gpsData.fix && !gpsData.phone && near(gpsData.lat, 28.612900)); CHECK(gpsData.diag == GPS_FIXED);
   gpsPhoneFix(28.70, 77.30, 10, 45, 6, 210, 0);
   run(500); CHECK(!gpsData.phone && near(gpsData.lat, 28.612900));
+
+  // 4b. automatic choice while both have a position
+  modHdop = "8.0";                                          // weak module (about 40 m), phone 6 m
+  both(3, 6); CHECK(!gpsData.phone);
+  both(6, 6); CHECK(gpsData.phone && near(gpsData.lat, 28.70));
+  modHdop = "4.0"; CHECK(both(30, 6) == 0 && gpsData.phone);   // in between: stays, no flipping
+  modHdop = "1.0"; both(9, 6); CHECK(!gpsData.phone && near(gpsData.lat, 28.612900));
+  modHdop = "4.0"; CHECK(both(30, 6) == 0 && !gpsData.phone);
+  modHdop = "8.0"; CHECK(both(20, 60) == 0 && !gpsData.phone); // phone is worse
+  both(9, 6); CHECK(gpsData.phone);
+  for (int i = 0; i < 8; i++) { run(1000); CHECK(gpsData.fix); }
+  CHECK(!gpsData.phone);                                    // phone page closed: weak module, never without a fix
+  modHdop = "0.9"; run(2000);
 
   // 5. wire comes off, phone fills in
   modOn = false;

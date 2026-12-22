@@ -1045,8 +1045,8 @@ const GPS_HELP = [
 function renderPosition(s) {
   const g = s.gps, el = $('posMsg');
   el.className = 'msg' + (g.fix ? ' good' : g.diag < 2 ? ' err' : '');
-  el.textContent = g.phone ? `Using the phone's GPS (±${g.acc} m). ${GPS_HELP[g.diag] || ''}`
-    : g.fix ? `Using the GPS module (${g.sats} satellites).`
+  el.textContent = g.phone ? `Auto: using the phone's GPS (±${g.acc} m). ${GPS_HELP[g.diag] || 'The GPS module signal is weaker right now.'}`
+    : g.fix ? `Auto: using the GPS module (${g.sats} satellites).${geoWatch != null ? ' The phone takes over if its signal gets weak.' : ''}`
     : g.diag === undefined ? 'Update the device firmware to use the phone GPS.' : GPS_HELP[g.diag] || '';
   const host = s.net.ip || location.host;
   const url = `http://${host}/api/gps?lat=%LAT&lon=%LON&spd=%SPD&dir=%DIR&acc=%ACC&alt=%ALT&ts=%TIMESTAMP`;

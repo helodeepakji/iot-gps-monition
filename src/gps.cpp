@@ -39,6 +39,25 @@ bool gpsPhoneFix(double lat, double lon, float speedMs, float course, float acc,
   return true;
 }
 
+// Automatic choice between the module and the phone. true = phone.
+// Lost source: change at once. Both working: the module is preferred, the phone takes
+// over while the module is weak (few satellites, tall buildings) and the phone is clearly
+// better. The hold time and the gap between the limits stop it from flipping back and forth.
+static bool chooseSource(bool moduleOk, bool onPhone, uint32_t now) {
+  static uint32_t betterSince = 0;                  // the other source has been better since (0 = no)
+  uint32_t age = now - phone.ms;
+  bool phoneOk = phone.have && age < (moduleOk ? PHONE_GPS_STALE_MS : PHONE_GPS_TIMEOUT_MS);
+  if (!moduleOk || !phoneOk) { betterSince = 0; return phoneOk; }
+  float modAcc = gps.hdop.isValid() ? gps.hdop.hdop() * 5.0f : 100.0f;   // rough metres
+  bool other = onPhone ? modAcc <= 15.0f || modAcc < phone.acc
+                       : modAcc > 25.0f && phone.acc < modAcc * 0.6f;
+  if (!other) { betterSince = 0; return onPhone; }
+  if (!betterSince) betterSince = now ? now : 1;
+  if (now - betterSince < GPS_SWITCH_HOLD_MS) return onPhone;
+  betterSince = 0;
+  return !onPhone;
+}
+
 static void timeFromEpoch(uint32_t epoch) {
   time_t t = epoch;
   struct tm tmv;
@@ -209,9 +228,8 @@ bool gpsPoll() {
   gpsData.diag = valid ? GPS_FIXED : talking ? GPS_SEARCHING : bytes ? GPS_GARBLED : GPS_SILENT;
   if (!talking) gpsData.sats = gpsData.inView = 0;
 
-  // Module has no fix: use the phone's position while it keeps coming
   bool wasPhone = gpsData.phone;
-  gpsData.phone = !valid && phone.have && now - phone.ms < PHONE_GPS_TIMEOUT_MS;
+  gpsData.phone = chooseSource(valid, wasPhone, now);
   if (gpsData.phone) {
     gpsData.fix = true;
     if (!phone.isNew && wasPhone) return false;
