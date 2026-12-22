@@ -1,5 +1,7 @@
 #include "gps.h"
 #include "config.h"
+#include <math.h>
+#include <time.h>
 
 GpsData gpsData;
 
@@ -7,6 +9,53 @@ static HardwareSerial GPS_Serial(1);
 static TinyGPSPlus gps;
 static TinyGPSCustom gsvInView(gps, "GPGSV", 3);
 static uint32_t lastDetectMs = 0;
+static uint32_t lastByteMs = 0;       // last byte of any kind from the module
+bool gpsRawEcho = false;
+
+// Speeds tried in turn while the module can't be understood
+static const uint32_t BAUDS[] = {GPS_DEFAULT_BAUD, GPS_FAST_BAUD, 115200, 57600, 19200, 4800};
+static const uint8_t BAUD_COUNT = sizeof(BAUDS) / sizeof(BAUDS[0]);
+
+// ---------------- phone backup position ----------------
+static struct {
+  double lat, lon;
+  float speedMs, course, acc, alt;
+  uint32_t epoch;
+  uint32_t ms;       // when it arrived
+  bool have, isNew;
+} phone;
+
+bool gpsPhoneFix(double lat, double lon, float speedMs, float course, float acc, float alt, uint32_t epoch) {
+  if (!(fabs(lat) <= 90.0) || !(fabs(lon) <= 180.0) || (lat == 0 && lon == 0)) return false; // also rejects NaN
+  if (!(acc >= 0) || acc > 100.0f) return false;    // cell-tower / IP position: useless for turns
+  bool recent = phone.have && millis() - phone.ms < PHONE_GPS_TIMEOUT_MS;
+  // logger apps resend queued old points after a connection loss
+  if (recent && epoch && phone.epoch && epoch < phone.epoch) return false;
+  phone.lat = lat; phone.lon = lon;
+  phone.speedMs = speedMs; phone.course = course; phone.acc = acc; phone.alt = alt;
+  phone.epoch = epoch;
+  phone.ms = millis();
+  phone.have = phone.isNew = true;
+  return true;
+}
+
+static void timeFromEpoch(uint32_t epoch) {
+  time_t t = epoch;
+  struct tm tmv;
+  if (!gmtime_r(&t, &tmv) || tmv.tm_year + 1900 <= 2020) return;
+  gpsData.timeOk = true;
+  gpsData.hour = tmv.tm_hour; gpsData.minute = tmv.tm_min; gpsData.second = tmv.tm_sec;
+  gpsData.day = tmv.tm_mday; gpsData.month = tmv.tm_mon + 1; gpsData.year = tmv.tm_year + 1900;
+}
+
+const char *gpsDiagText() {
+  switch (gpsData.diag) {
+    case GPS_SILENT:    return "no data from module: check VCC, GND and GPS TX -> GPIO5";
+    case GPS_GARBLED:   return "unreadable data: check GND and the GPS TX wire, trying other baud rates";
+    case GPS_SEARCHING: return "module works, no satellite fix: check antenna plug, go outdoors";
+    default:            return "fix";
+  }
+}
 
 // ---------------- u-blox UBX helpers ----------------
 static void ubxSend(uint8_t cls, uint8_t id, const uint8_t *payload, uint16_t len) {
@@ -67,6 +116,7 @@ static bool probeBaud(uint32_t baud, uint32_t ms) {
       char c = GPS_Serial.read();
       probe.encode(c);
       gpsData.chars++;
+      lastByteMs = millis();
     }
     if (probe.passedChecksum() >= 2) return true;
     delay(2);
@@ -112,6 +162,8 @@ bool gpsPoll() {
   while (GPS_Serial.available()) {
     char c = GPS_Serial.read();
     gpsData.chars++;
+    lastByteMs = millis();
+    if (gpsRawEcho) Serial.write(c);
     if (gps.encode(c) && gps.location.isUpdated()) newPos = true;
   }
 
@@ -123,12 +175,18 @@ bool gpsPoll() {
   if (gps.passedChecksum() != lastPassed) { lastPassed = gps.passedChecksum(); lastPassedMs = millis(); }
   if (millis() - lastPassedMs > 4000 && millis() - lastDetectMs > 4000) {
     lastDetectMs = millis();
-    curBaud = (curBaud == GPS_FAST_BAUD) ? GPS_DEFAULT_BAUD : GPS_FAST_BAUD;
+    uint8_t i = 0;
+    while (i < BAUD_COUNT && BAUDS[i] != curBaud) i++;
+    curBaud = BAUDS[(i + 1) % BAUD_COUNT];
     GPS_Serial.updateBaudRate(curBaud);
     gpsData.baud = 0;
   } else if (gpsData.baud == 0 && millis() - lastPassedMs < 1000 && lastPassed > 0) {
     if (curBaud == GPS_DEFAULT_BAUD) { detectAndConfigure(); curBaud = gpsData.baud ? gpsData.baud : GPS_DEFAULT_BAUD; }
-    else { gpsData.baud = curBaud; gpsData.rateHz = 5; ubxConfigureFast(); }
+    else {
+      gpsData.baud = curBaud; gpsData.rateHz = 1;
+      if (curBaud >= 19200) { ubxConfigureFast(); gpsData.rateHz = 5; } // 4800 is too slow for 5 Hz
+      Serial.printf("[GPS] found at %lu baud\n", (unsigned long)curBaud);
+    }
     lastPassedMs = millis();
   }
 
@@ -136,13 +194,41 @@ bool gpsPoll() {
   if (gps.satellites.isValid()) gpsData.sats = gps.satellites.value();
   if (gps.hdop.isValid()) gpsData.hdop = gps.hdop.hdop();
   if (gps.altitude.isValid()) gpsData.alt = gps.altitude.meters();
-  if (gps.time.isValid() && gps.date.isValid() && gps.date.year() > 2020) {
+  // before the first fix the module sends empty times that parse as year 2000
+  bool moduleTime = gps.time.isValid() && gps.time.age() < 3000 && gps.date.isValid() && gps.date.year() > 2020;
+  if (moduleTime) {
     gpsData.timeOk = true;
     gpsData.hour = gps.time.hour(); gpsData.minute = gps.time.minute(); gpsData.second = gps.time.second();
     gpsData.day = gps.date.day(); gpsData.month = gps.date.month(); gpsData.year = gps.date.year();
   }
 
   bool valid = gps.location.isValid() && gps.location.age() < 3000;
+  uint32_t now = millis();
+  bool talking = lastPassed > 0 && now - lastPassedMs < 5000;
+  bool bytes = gpsData.chars > 0 && now - lastByteMs < 5000;
+  gpsData.diag = valid ? GPS_FIXED : talking ? GPS_SEARCHING : bytes ? GPS_GARBLED : GPS_SILENT;
+  if (!talking) gpsData.sats = gpsData.inView = 0;
+
+  // Module has no fix: use the phone's position while it keeps coming
+  bool wasPhone = gpsData.phone;
+  gpsData.phone = !valid && phone.have && now - phone.ms < PHONE_GPS_TIMEOUT_MS;
+  if (gpsData.phone) {
+    gpsData.fix = true;
+    if (!phone.isNew && wasPhone) return false;
+    phone.isNew = false;
+    gpsData.lat = phone.lat; gpsData.lon = phone.lon;
+    gpsData.acc = phone.acc;
+    gpsData.hdop = phone.acc / 5.0f;                  // rough equivalent, used by the trip counter
+    gpsData.alt = phone.alt;
+    float kmh = phone.speedMs > 0 ? phone.speedMs * 3.6f : 0;
+    gpsData.speedKmh = kmh < 1.5f ? 0 : kmh;          // phones already smooth their speed
+    gpsData.courseOk = phone.course >= 0 && kmh > 5.0f;
+    if (gpsData.courseOk) gpsData.course = phone.course;
+    if (phone.epoch && !moduleTime) timeFromEpoch(phone.epoch);
+    gpsData.fixCount++;
+    return true;
+  }
+
   gpsData.fix = valid;
   if (!valid) { gpsData.speedKmh = 0; gpsData.courseOk = false; }
 

@@ -402,8 +402,12 @@ static void drawTurnIcon(int cx, int cy, uint8_t kind, int angle, uint8_t exitNo
                   (int)lroundf(ex - nx * 7.5f), (int)lroundf(ey - ny * 7.5f), col);
 }
 
+static uint16_t gpsColor() { // green: position ok, amber: searching, red: module not readable
+  return gpsData.fix ? rgb(40, 210, 120) : gpsData.diag >= GPS_SEARCHING ? C_AMBER : C_RED;
+}
+
 static void drawStatusDots() {
-  uint16_t g = gpsData.fix ? rgb(40, 210, 120) : (gpsData.chars > 0 ? C_AMBER : C_RED);
+  uint16_t g = gpsColor();
   fb.fillSmoothCircle(22, 160, 4, g);
   uint16_t w = netStatus.mode == NET_CONNECTED ? rgb(40, 210, 120) : (netStatus.mode == NET_SETUP_AP ? C_BLUE : C_DIM);
   fb.fillSmoothCircle(218, 160, 4, w);
@@ -456,8 +460,8 @@ static void banner(uint16_t col, const char *line1, const char *line2) {
 
 // Top status row: GPS target icon, fix state, satellite bars.
 static void statusRow() {
-  uint16_t c = gpsData.fix ? rgb(40, 210, 120) : (gpsData.chars > 0 ? C_AMBER : C_RED);
-  const char *t = !gpsData.chars ? "NO GPS" : !gpsData.fix ? "SEARCHING" : gpsData.sats >= 4 ? "3D FIX" : "2D FIX";
+  uint16_t c = gpsColor();
+  const char *t = gpsData.phone ? "PHONE GPS" : gpsData.diag < GPS_SEARCHING && !gpsData.fix ? "NO GPS" : !gpsData.fix ? "SEARCHING" : gpsData.sats >= 4 ? "3D FIX" : "2D FIX";
   fb.setFont(&fonts::DejaVu9);
   int tw = fb.textWidth(t), w = 12 + 5 + tw + 6 + 14;
   int x = 120 - w / 2, y = 19;
@@ -469,7 +473,7 @@ static void statusRow() {
   fb.setTextDatum(middle_left);
   fb.setTextColor(C_GRAY);
   fb.drawString(t, x + 17, y + 1);
-  int lvl = !gpsData.fix ? 0 : gpsData.sats >= 10 ? 4 : gpsData.sats >= 8 ? 3 : gpsData.sats >= 6 ? 2 : 1;
+  int lvl = !gpsData.fix ? 0 : gpsData.phone ? (gpsData.acc <= 10 ? 4 : gpsData.acc <= 20 ? 3 : gpsData.acc <= 40 ? 2 : 1) : gpsData.sats >= 10 ? 4 : gpsData.sats >= 8 ? 3 : gpsData.sats >= 6 ? 2 : 1;
   int bx = x + 17 + tw + 6;
   for (int i = 0; i < 4; i++) { int h = 3 + i * 2; fb.fillRect(bx + i * 4, y + 4 - h, 3, h, i < lvl ? c : C_DIM); }
 }
@@ -690,7 +694,8 @@ static void viewNav() {
   char a[24], b[48];
   // ---- top banner ----
   if (!gpsData.fix && !havePos) {
-    snprintf(b, sizeof(b), gpsData.chars ? "%d satellites in view" : "No data from GPS", gpsData.inView);
+    if (gpsData.diag >= GPS_SEARCHING) snprintf(b, sizeof(b), "%d satellites in view", gpsData.inView);
+    else snprintf(b, sizeof(b), gpsData.diag == GPS_GARBLED ? "Bad GPS data" : "No data from GPS");
     banner(C_SLATE, "Finding GPS...", b);
   } else if (route.loaded && nav.arrived) {
     banner(C_GREEN, "Arrived", route.destName);
@@ -837,7 +842,8 @@ static void viewDash() {
   fb.drawString(b, 120, 44);
   fb.setFont(&fonts::DejaVu9);
   fb.setTextColor(gpsData.fix ? rgb(40, 210, 120) : C_AMBER);
-  snprintf(b, sizeof(b), gpsData.fix ? "GPS %d sats" : "GPS %d in view", gpsData.fix ? gpsData.sats : gpsData.inView);
+  if (gpsData.phone) snprintf(b, sizeof(b), "Phone GPS %d m", (int)lroundf(gpsData.acc));
+  else snprintf(b, sizeof(b), gpsData.fix ? "GPS %d sats" : "GPS %d in view", gpsData.fix ? gpsData.sats : gpsData.inView);
   fb.drawString(b, 120, 64);
   // speed
   fb.setFont(&fonts::DejaVu56);

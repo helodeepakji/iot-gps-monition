@@ -18,6 +18,13 @@ echo "== route parser + navigation engine (device side)"
 g++ -std=c++17 -O1 -Wall -Isrc test/host/test_nav.cpp src/nav.cpp -o /tmp/bikegps_test_nav
 if [ -f /tmp/web_upload.txt ]; then /tmp/bikegps_test_nav /tmp/web_upload.txt; else /tmp/bikegps_test_nav; fi
 
+echo "== GPS module diagnosis + phone backup"
+TGPS=$(ls -d .pio/libdeps/*/TinyGPSPlus/src 2>/dev/null | head -1 || true); TGPS=${TINYGPS_SRC:-$TGPS}
+if [ -n "$TGPS" ]; then
+  g++ -std=c++17 -O1 -DARDUINO=100 -Itest/host/gps_stubs -I"$TGPS" -Isrc test/host/test_gps.cpp src/gps.cpp "$TGPS"/TinyGPS++.cpp -o /tmp/bikegps_test_gps
+  /tmp/bikegps_test_gps
+else echo "skipped (run 'pio run' once to download TinyGPSPlus)"; fi
+
 echo "== round display preview (writes /tmp/preview_*.ppm)"
 LGFX=$(ls -d .pio/libdeps/*/LovyanGFX/src 2>/dev/null | head -1 || true)
 if [ -z "$LGFX" ]; then echo "skipped (run 'pio run' once to download LovyanGFX)"; exit 0; fi
