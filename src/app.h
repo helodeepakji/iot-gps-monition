@@ -57,6 +57,7 @@ extern Trail trail;
 
 void appBegin();                         // load settings + stored route
 void appOnFix();                         // call for every new GPS position
+void appSetPosition(double lat, double lon); // "I am here" picked on the phone map
 void appTick();                          // call every loop
 void appToast(const char *msg, uint16_t color565 = 0, uint32_t ms = 3000);
 void appSaveUi();

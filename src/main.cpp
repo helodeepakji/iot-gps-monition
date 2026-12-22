@@ -52,6 +52,8 @@ static void handleButton() {
 //   WIFI:FORGET      remove all saved networks (starts setup hotspot)
 //   SETUP            start the setup hotspot
 //   CLEAR            end navigation
+//   GPS?             say what is wrong with the GPS module
+//   GPSRAW           show / hide the raw output of the GPS module
 // Every second the device prints "[DATA] {json}" for the USB dashboard.
 static char cmdBuf[128];
 static size_t cmdLen = 0;
@@ -67,6 +69,10 @@ static void handleCommand(char *c) {
     if (!netAddWifi(ssid, pass)) Serial.println("[WIFI] Invalid network name");
   } else if (!strcmp(c, "SETUP")) netStartSetup();
   else if (!strcmp(c, "CLEAR")) { appClearRoute(); Serial.println("[NAV] route cleared"); }
+  else if (!strcmp(c, "GPS?")) {
+    Serial.printf("[GPS] %s (%lu bytes, %lu baud, %d satellites in view)%s\n", gpsDiagText(), (unsigned long)gpsData.chars,
+                  (unsigned long)gpsData.baud, gpsData.inView, gpsData.phone ? " - using phone GPS" : "");
+  } else if (!strcmp(c, "GPSRAW")) { gpsRawEcho = !gpsRawEcho; Serial.printf("[GPS] raw output %s\n", gpsRawEcho ? "on" : "off"); }
   else if (*c) Serial.printf("[ERR] unknown command: %s\n", c);
 }
 
@@ -119,5 +125,7 @@ void loop() {
     uiRender();
     if (gpsPoll()) appOnFix(); // drain UART right after the (slow) frame push
   }
+  static GpsDiag lastDiag = GPS_FIXED;
+  if (gpsData.diag != lastDiag) { lastDiag = gpsData.diag; Serial.printf("[GPS] %s\n", gpsDiagText()); }
   delay(1);
 }

@@ -6,13 +6,16 @@
 //  LCD   : 1.28" round GC9A01 240x240 (SPI)
 // =====================================================================
 
-#define FW_VERSION "2.2.0"
+#define FW_VERSION "2.3.0"
 
 // ---------------- GPS ----------------
 #define GPS_RX_PIN 5          // ESP RX  <- GPS TX
 #define GPS_TX_PIN 6          // ESP TX  -> GPS RX
 #define GPS_FAST_BAUD 38400   // firmware switches the module to this for 5 Hz
 #define GPS_DEFAULT_BAUD 9600 // NEO-6M factory default
+// Backup position source: the phone's GPS, sent to /api/gps over Wi-Fi. It is used
+// only while the module has no fix, and dropped when no update came for this long.
+#define PHONE_GPS_TIMEOUT_MS 10000UL
 
 // ---------------- Display (GC9A01) ----------------
 #define TFT_SCL 0

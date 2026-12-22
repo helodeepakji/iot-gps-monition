@@ -107,6 +107,30 @@ Button: **short press** = next screen, **hold 1 s** = zoom (Auto, 80 m, 150 m,
 side show GPS (green fix / amber searching / red no data) and Wi-Fi (green
 connected, ring = phone app open).
 
+## GPS module not working?
+
+Open the phone page → *Position*, or type `GPS?` in the serial monitor (115200).
+`GPSRAW` shows the raw module output.
+
+| Message | Meaning | Check |
+|---|---|---|
+| sends nothing | no bytes on GPIO 5 | VCC, GND, GPS **TX** → GPIO **5** (not swapped with RX) |
+| data unreadable | bytes, but no valid sentence | common GND, loose TX wire; other baud rates are tried automatically |
+| no satellites | module and wiring are fine | antenna plug, ceramic side up, open sky, several minutes |
+
+**Phone GPS as a backup.** While the module has no fix, the device uses positions
+sent to `/api/gps`; as soon as the module has a fix, the module is used again. With
+Android, install *GPSLogger* (by mendhak) and set *Log to custom URL* (GET) to:
+
+```
+http://<device address>/api/gps?lat=%LAT&lon=%LON&spd=%SPD&dir=%DIR&acc=%ACC&alt=%ALT&ts=%TIMESTAMP
+```
+
+with a logging interval of 1 s and *Keep GPS on between fixes*. The phone page has
+this URL ready to copy. Positions worse than ±100 m (cell towers) are ignored: they
+are no use for turn-by-turn. *I am here…* sets a start position by hand, enough to
+plan a route.
+
 ## How it fits together
 
 ```
@@ -149,12 +173,13 @@ Limits (`src/config.h` and `LIMITS` in `web/index.html`, keep them equal):
 | POST | `/api/route/clear` | end navigation |
 | GET | `/api/trail` | breadcrumb trail `[[lat,lng],...]` |
 | POST | `/api/cmd` | `view=0..3`, `zoom=0..5`, `tz=<minutes>`, `tripreset=1` |
+| GET/POST | `/api/gps` | phone position: `lat`, `lon`, `spd` (m/s), `dir`, `acc` (m), `alt`, `ts` (unix s); `src=map` = start position only |
 | GET/POST | `/api/wifi` | list saved networks / add one (`ssid`, `pass`) |
 | POST | `/api/wifi/forget` | `ssid=...` or `all=1` |
 | GET | `/api/scan` | nearby networks (setup page) |
 
 USB serial (115200) still prints `[DATA] {...}` every second and accepts `IP?`,
-`WIFI:ssid,pass`, `WIFI:FORGET`, `SETUP`, `CLEAR`, so the old USB dashboard
+`WIFI:ssid,pass`, `WIFI:FORGET`, `SETUP`, `CLEAR`, `GPS?`, `GPSRAW`, so the old USB dashboard
 (`tools/usb-dashboard.html`) keeps working.
 
 ## Tests (on a PC, no hardware)
@@ -167,6 +192,7 @@ bash test/host/run_tests.sh
 
 - `encode_test.js` – route encoder: simplification, turn angles, ASCII names, size limits
 - `webapp_test.js` – phone page in jsdom: search → route → streets → upload → auto re-route
+- `test_gps.cpp` – module diagnosis, baud search and phone backup against a simulated module
 - `test_nav.cpp` – device parser and navigator: next turn, distance left, off-route, arrival, bad files
 - `preview.cpp` – renders every screen with the real UI code to `/tmp/preview_*.ppm`
 
@@ -179,7 +205,7 @@ bash test/host/run_tests.sh
   free but rate-limited; for a commercial product, host your own OSRM/Overpass or
   use a paid provider and change the URLs in `web/index.html`.
 - The phone page uses `http://` (the device can't do HTTPS), so the browser
-  cannot use the phone's own GPS; the route always starts at the device position.
+  cannot read the phone's own GPS; a logger app can send it instead (see above).
 - No battery percentage: every ADC-capable pin of the C3 (GPIO 0-4) is already
   used by the display.
 - Many C3 Super Mini boards have weak Wi-Fi; the firmware limits TX power to

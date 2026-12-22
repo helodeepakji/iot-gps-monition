@@ -88,6 +88,10 @@ int main() {
   route.clear(); nav.reset(); app.view = VIEW_NAV; dump("9_nav_nodest");
   strcpy(app.toast, "Route received"); app.toastColor = 0x2E8A; app.toastUntil = fakeMs + 1000; dump("10_toast");
   app.toastUntil = 0; app.holdMs = 3200; dump("11_hold");
+  // phone GPS backup, and an unreadable module
+  app.holdMs = 0; gpsData.phone = true; gpsData.acc = 8; dump("12_phone_gps");
+  app.view = VIEW_DASH; dump("13_phone_dash");
+  gpsData.phone = gpsData.fix = false; app.hasLast = false; gpsData.diag = GPS_GARBLED; app.view = VIEW_NAV; dump("14_bad_gps");
   printf("preview OK\n");
   return 0;
 }

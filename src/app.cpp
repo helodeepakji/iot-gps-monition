@@ -120,6 +120,14 @@ void appLocalTime(int &h, int &m) {
   h = mins / 60; m = mins % 60;
 }
 
+// Start position chosen by hand: enough to plan a route, but it does not move.
+void appSetPosition(double lat, double lon) {
+  app.lastLat = lat; app.lastLon = lon; app.hasLast = true;
+  prefs.putDouble("lat", lat);
+  prefs.putDouble("lon", lon);
+  lastPersist = millis();
+}
+
 void appOnFix() {
   const GpsData &g = gpsData;
   app.lastLat = g.lat; app.lastLon = g.lon;

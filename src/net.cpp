@@ -12,6 +12,8 @@
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <stdarg.h>
+#include <stdlib.h>
+#include <math.h>
 
 NetStatus netStatus;
 
@@ -246,9 +248,10 @@ static void handleRoot() {
 static void buildStatus(JBuf &j) {
   const GpsData &g = gpsData;
   j.add("{\"fw\":\"%s\",\"up\":%lu,\"heap\":%u,", FW_VERSION, (unsigned long)(millis() / 1000), (unsigned)ESP.getFreeHeap());
-  j.add("\"gps\":{\"fix\":%s,\"lat\":%.7f,\"lng\":%.7f,\"spd\":%.1f,\"crs\":%.1f,\"crsOk\":%s,\"alt\":%.0f,\"hdop\":%.1f,\"sats\":%d,\"view\":%d,\"chars\":%lu,\"baud\":%lu,\"hz\":%u",
+  j.add("\"gps\":{\"fix\":%s,\"lat\":%.7f,\"lng\":%.7f,\"spd\":%.1f,\"crs\":%.1f,\"crsOk\":%s,\"alt\":%.0f,\"hdop\":%.1f,\"sats\":%d,\"view\":%d,\"chars\":%lu,\"baud\":%lu,\"hz\":%u,\"phone\":%s,\"diag\":%u,\"acc\":%.0f",
         g.fix ? "true" : "false", g.lat, g.lon, g.speedKmh, app.heading, g.courseOk ? "true" : "false", g.alt, g.hdop, g.sats, g.inView,
-        (unsigned long)g.chars, (unsigned long)g.baud, g.rateHz);
+        (unsigned long)g.chars, (unsigned long)g.baud, g.rateHz,
+        g.phone ? "true" : "false", (unsigned)g.diag, g.phone ? g.acc : 0.0f);
   if (g.timeOk) j.add(",\"utc\":\"%04d-%02d-%02dT%02d:%02d:%02dZ\"", g.year, g.month, g.day, g.hour, g.minute, g.second);
   j.add("},");
   if (app.hasLast) j.add("\"last\":[%.7f,%.7f],", app.lastLat, app.lastLon);
@@ -373,6 +376,40 @@ static void handleCmd() {
   if (server.hasArg("toast")) appToast(server.arg("toast").c_str(), 0, 3000);
   if (save) appSaveUi();
   sendJson(200, "{\"ok\":true}");
+}
+
+// ------------------------------------------------------------ phone GPS backup
+// GET or POST: lat, lon, spd (m/s), dir (degrees), acc (m), alt (m), ts (unix s).
+// Works with the GPSLogger app ("Log to custom URL"); empty values are allowed.
+// src=map only sets the start position for planning a route.
+static bool argFloat(const char *name, float &out) {
+  String s = server.arg(name);
+  s.trim();
+  if (!s.length()) return false;
+  char *end;
+  out = strtof(s.c_str(), &end);
+  return end != s.c_str() && isfinite(out);
+}
+
+static void handleGps() {
+  String la = server.arg("lat"), lo = server.arg("lon");
+  char *e1, *e2;
+  double lat = strtod(la.c_str(), &e1), lon = strtod(lo.c_str(), &e2);
+  if (e1 == la.c_str() || e2 == lo.c_str() || !(fabs(lat) <= 90.0) || !(fabs(lon) <= 180.0) || (lat == 0 && lon == 0)) {
+    sendJson(400, "{\"ok\":false,\"error\":\"lat and lon are required\"}");
+    return;
+  }
+  if (server.arg("src") == "map") {
+    appSetPosition(lat, lon);
+    sendJson(200, "{\"ok\":true,\"used\":true}");
+    return;
+  }
+  float spd = -1, dir = -1, acc = 20, alt = 0;
+  argFloat("spd", spd); argFloat("dir", dir); argFloat("acc", acc); argFloat("alt", alt);
+  uint32_t ts = strtoul(server.arg("ts").c_str(), nullptr, 10);
+  // always 200, or the logger app would queue the point and send it again
+  bool used = gpsPhoneFix(lat, lon, spd, dir, acc, alt, ts);
+  sendJson(200, used ? "{\"ok\":true,\"used\":true}" : "{\"ok\":true,\"used\":false}");
 }
 
 // ------------------------------------------------------------ Google Maps short links
@@ -512,6 +549,8 @@ void netBegin() {
   server.on("/api/route/clear", HTTP_POST, handleRouteClear);
   server.on("/api/trail", HTTP_GET, handleTrail);
   server.on("/api/cmd", HTTP_POST, handleCmd);
+  server.on("/api/gps", HTTP_GET, handleGps);
+  server.on("/api/gps", HTTP_POST, handleGps);
   server.on("/api/wifi", HTTP_GET, handleWifiGet);
   server.on("/api/wifi", HTTP_POST, handleWifiAdd);
   server.on("/api/wifi/forget", HTTP_POST, handleWifiForget);

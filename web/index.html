@@ -189,6 +189,24 @@ button{cursor:pointer}
     </div>
 
     <div class="sec">
+      <h3>Position</h3>
+      <div class="msg" id="posMsg" style="margin-top:0">Checking GPS…</div>
+      <div class="tools">
+        <button class="btn alt sm" id="phoneGps" type="button">📱 Use phone GPS</button>
+        <button class="btn alt sm" id="setPos" type="button">📍 I am here…</button>
+      </div>
+      <div id="phoneHelp" style="display:none">
+        <div class="hint">This page can't read the phone's GPS directly (browsers allow that only on https). On <b>Android</b>, use the free app <b>GPSLogger</b> (F-Droid, by mendhak). It also works with the screen off.<br>
+          1. Logging details → <b>Log to custom URL</b>: on. Paste this as the URL, method GET:</div>
+        <input id="gpsUrl" class="field" readonly style="margin-top:8px;font-size:12px">
+        <div class="tools"><button class="btn sm" id="gpsCopy" type="button">Copy URL</button></div>
+        <div class="hint">2. Performance → logging interval <b>1 second</b>, and keep GPS on between fixes.<br>
+          3. Allow location "all the time", then press <b>Start logging</b>.<br>
+          If the device gets a new address, copy the URL again.</div>
+      </div>
+    </div>
+
+    <div class="sec">
       <h3>Round display</h3>
       <div class="themes" id="themes"></div>
       <div class="msg" id="themeMsg" style="margin:4px 0 10px"></div>
@@ -546,9 +564,12 @@ function focusResult(d) {
 }
 
 // ---------- pick the destination on the map ----------
+let pickStart = false;   // picking "I am here" instead of the destination
 let picking = false, pickTimer = null, pickSeq = 0, pickName = '';
-function setPicking(on) {
+function setPicking(on, start) {
   picking = on && !!map;
+  pickStart = picking && !!start;
+  $('pickGo').textContent = pickStart ? 'I am here' : 'Navigate here';
   document.querySelector('.mapwrap').classList.toggle('picking', picking);
   if (!picking) return;
   follow = false;
@@ -574,7 +595,12 @@ function pickMoved() {
 }
 $('pickBtn').onclick = () => { if (!map) { msg('The map could not load, so you cannot pick on it. Paste lat,lng instead.', 'err'); return; } setPicking(true); };
 $('pickCancel').onclick = () => setPicking(false);
-$('pickGo').onclick = () => { const c = map.getCenter(); setPicking(false); startNav({ lat: c.lat, lng: c.lng, label: pickName || 'Dropped pin' }); };
+$('pickGo').onclick = () => {
+  const c = map.getCenter(), start = pickStart;
+  setPicking(false);
+  if (start) { setStart(c.lat, c.lng); return; }
+  startNav({ lat: c.lat, lng: c.lng, label: pickName || 'Dropped pin' });
+};
 
 function drawRouteLine(latlngs) {
   if (!map) return;
@@ -616,8 +642,10 @@ function onStatus(s) {
   $('sats').textContent = g.fix ? g.sats : (g.view || 0);
   $('speed').textContent = Math.round(g.spd || 0);
   $('trip').textContent = fmtDist(s.trip.dist);
-  if (g.fix) chip('gpsChip', 'ok', `GPS · ${g.sats} sats`);
-  else chip('gpsChip', 'wait', g.chars > 0 ? `Finding GPS · ${g.view || 0} in view` : 'No data from GPS');
+  if (g.phone) chip('gpsChip', 'ok', `Phone GPS · ±${g.acc} m`);
+  else if (g.fix) chip('gpsChip', 'ok', `GPS · ${g.sats} sats`);
+  else if (g.diag === 1) chip('gpsChip', '', 'GPS data unreadable');
+  else chip('gpsChip', 'wait', (g.diag === undefined ? g.chars > 0 : g.diag >= 2) ? `Finding GPS · ${g.view || 0} in view` : 'No data from GPS');
   chip('wifiChip', 'ok', (s.net.ssid || 'Wi-Fi') + (s.net.rssi ? ` · ${s.net.rssi} dBm` : ''));
   document.querySelectorAll('#views button').forEach(b => b.classList.toggle('on', +b.dataset.v === s.ui.view));
   if (document.activeElement !== $('zoom')) $('zoom').value = s.ui.zoom;
@@ -645,12 +673,13 @@ function onStatus(s) {
     lastReroute = Date.now();
     startNav({ lat: n.dlat, lng: n.dlng, label: n.dest }, n.profile, true);
   }
+  renderPosition(s);
   renderInfo(s);
 }
 function renderInfo(s) {
   const up = s.up, h = Math.floor(up / 3600), m = Math.floor(up / 60) % 60;
   const rows = [['Firmware', s.fw], ['Address', location.host], ['Uptime', `${h}h ${m}m`], ['Free memory', Math.round(s.heap / 1024) + ' KB'],
-    ['GPS link', s.gps.baud ? `${s.gps.baud} baud · ${s.gps.hz} Hz` : 'not detected'], ['GPS accuracy', s.gps.fix ? 'HDOP ' + s.gps.hdop : '–'],
+    ['GPS link', s.gps.baud ? `${s.gps.baud} baud · ${s.gps.hz} Hz` : 'not detected'], ['GPS accuracy', s.gps.phone ? '±' + s.gps.acc + ' m (phone)' : s.gps.fix ? 'HDOP ' + s.gps.hdop : '–'],
     ['Altitude', s.gps.fix ? Math.round(s.gps.alt) + ' m' : '–'], ['Max speed', Math.round(s.trip.max) + ' km/h'],
     ['Battery', s.bat >= 0 ? s.bat + ' %' : 'not wired']];
   const box = $('info'); box.textContent = '';
@@ -921,7 +950,7 @@ async function startNav(dest, prof, isReroute) {
   const g = status && status.gps;
   const from = g && g.fix ? [g.lat, g.lng] : (status && status.last);
   $('results').textContent = ''; $('q').value = dest.label; showResults(null); setPicking(false);
-  if (!from) { msg('The device has no GPS position yet. Take it outdoors and wait for a fix.', 'err'); return; }
+  if (!from) { msg('No start position yet. Under Position, tap "Use phone GPS" or "I am here".', 'err'); return; }
   routing = true; bar(.05);
   try {
     msg(isReroute ? 'Off route — finding a new route…' : 'Finding a route…');
@@ -984,6 +1013,55 @@ function renderTheme(ui) {
   if (!ui || ui.theme === undefined) return;
   document.querySelectorAll('#themes button').forEach(b => b.classList.toggle('on', +b.dataset.t === ui.theme));
 }
+
+// ---------- position source: GPS module, or the phone as a backup ----------
+const GPS_HELP = [
+  'GPS module sends nothing. Check VCC, GND and the wire from GPS TX to GPIO 5.',
+  'GPS module data is unreadable. Check GND and the GPS TX wire. The device is trying other baud rates.',
+  'GPS module works but has no satellites yet. Check that the antenna is plugged in and facing the open sky.',
+];
+function renderPosition(s) {
+  const g = s.gps, el = $('posMsg');
+  el.className = 'msg' + (g.fix ? ' good' : g.diag < 2 ? ' err' : '');
+  el.textContent = g.phone ? `Using the phone's GPS (±${g.acc} m). ${GPS_HELP[g.diag] || ''}`
+    : g.fix ? `Using the GPS module (${g.sats} satellites).`
+    : g.diag === undefined ? 'Update the device firmware to use the phone GPS.' : GPS_HELP[g.diag] || '';
+  const host = s.net.ip || location.host;
+  const url = `http://${host}/api/gps?lat=%LAT&lon=%LON&spd=%SPD&dir=%DIR&acc=%ACC&alt=%ALT&ts=%TIMESTAMP`;
+  if ($('gpsUrl').value !== url) $('gpsUrl').value = url;
+}
+async function setStart(lat, lng) {
+  try {
+    await post('/api/gps', { src: 'map', lat: lat.toFixed(7), lon: lng.toFixed(7) });
+    if (status) status.last = [lat, lng];
+    msg('Start position saved. Now choose a destination.', 'good');
+  } catch (e) { msg('Could not reach the device.', 'err'); }
+}
+let geoWatch = null, geoBusy = false;
+function sendPhonePos(p) {
+  if (geoBusy) return;               // never queue: only the newest position matters
+  geoBusy = true;
+  const c = p.coords, d = { lat: c.latitude.toFixed(7), lon: c.longitude.toFixed(7), acc: c.accuracy.toFixed(1), ts: Math.floor(p.timestamp / 1000) };
+  if (c.speed != null) d.spd = c.speed.toFixed(2);
+  if (c.heading != null && !isNaN(c.heading)) d.dir = c.heading.toFixed(1);
+  if (c.altitude != null) d.alt = c.altitude.toFixed(0);
+  post('/api/gps', d).catch(() => {}).then(() => { geoBusy = false; });
+}
+$('phoneGps').onclick = () => {
+  if (geoWatch != null) { navigator.geolocation.clearWatch(geoWatch); geoWatch = null; $('phoneGps').textContent = '📱 Use phone GPS'; return; }
+  if (!window.isSecureContext || !navigator.geolocation) {
+    const h = $('phoneHelp'); h.style.display = h.style.display === 'none' ? '' : 'none'; return;
+  }
+  geoWatch = navigator.geolocation.watchPosition(sendPhonePos, e => { msg('Phone location: ' + e.message, 'err'); }, { enableHighAccuracy: true, maximumAge: 0 });
+  $('phoneGps').textContent = '📱 Stop phone GPS';
+  msg('Sending the phone position. Keep this page open and the screen on.');
+};
+$('setPos').onclick = () => { if (!map) { msg('The map could not load, so you cannot pick on it.', 'err'); return; } setPicking(true, true); };
+$('gpsCopy').onclick = () => {       // navigator.clipboard is https-only
+  const f = $('gpsUrl'); f.focus(); f.select(); f.setSelectionRange(0, f.value.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+  $('gpsCopy').textContent = ok ? 'Copied' : 'Long-press the text to copy';
+};
 
 // ---------- device controls ----------
 document.querySelectorAll('#views button').forEach(b => b.onclick = () => post('/api/cmd', { view: b.dataset.v }).catch(() => {}));

@@ -142,6 +142,19 @@ const w = dom.window, $ = id => w.document.getElementById(id);
   await sleep(150);
   const labels = [...$('results').querySelectorAll('.txt')].map(e => e.firstChild.textContent);
   assert.deepStrictEqual(labels, ['India Gate', 'India Gate Lawns'], 'merged results ' + labels);
+
+  // GPS module broken, phone position used instead
+  assert.ok(/Using the GPS module/.test($('posMsg').textContent), $('posMsg').textContent);
+  const okGps = status.gps;
+  status.gps = { ...okGps, fix: false, diag: 0, phone: false, chars: 0 };
+  await sleep(1200);
+  assert.ok(/sends nothing/.test($('posMsg').textContent) && /No data/.test($('gpsChip').textContent), 'module problem explained');
+  assert.ok($('gpsUrl').value.startsWith('http://192.168.43.27/api/gps?lat=%LAT&lon=%LON'), $('gpsUrl').value);
+  $('phoneGps').click();
+  assert.notStrictEqual($('phoneHelp').style.display, 'none', 'logger app instructions shown on http');
+  status.gps = { ...okGps, fix: true, diag: 0, phone: true, acc: 8, chars: 0 };
+  await sleep(1200);
+  assert.ok(/Phone GPS · ±8 m/.test($('gpsChip').textContent), $('gpsChip').textContent);
   console.log(`webapp OK: ${calls.length} requests, upload ${uploads[0].length} bytes`);
   process.exit(0);
 })().catch(e => { console.error('FAIL', e.message); process.exit(1); });
