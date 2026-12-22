@@ -77,9 +77,10 @@ public:
   uint16_t na;      // areas
   AreaPoly *areas;
 
-  // optional: returns the largest free heap block; areas are skipped if they would
-  // leave less than ~45 KB (Wi-Fi and HTTPS need it). nullptr = no check (PC tests).
+  // optional: returns the largest free heap block; streets and areas are skipped
+  // if they would leave less than the reserve (Wi-Fi and HTTPS need it). nullptr = no check (PC tests).
   size_t (*freeHeap)() = nullptr;
+  size_t reserveRoads = 20000, reserveAreas = 45000; // bytes to leave free
 
 private:
   bool parseLine(char *line);

@@ -2,6 +2,7 @@
 #include "config.h"
 #include "app.h"
 #include "gps.h"
+#include "https.h"
 #include "web_assets.h"
 #include <WiFi.h>
 #include <WebServer.h>
@@ -273,7 +274,7 @@ static void buildStatus(JBuf &j) {
   }
   j.add("},\"trip\":{\"dist\":%.0f,\"mov\":%lu,\"max\":%.1f},", trip.distM, (unsigned long)trip.movingS, trip.maxKmh);
   j.add("\"ui\":{\"view\":%u,\"zoom\":%u,\"theme\":%u,\"tz\":%d},\"bat\":%d,", app.view, app.zoom, app.theme, app.tzMin, app.batteryPct);
-  j.add("\"net\":{\"mode\":%u,\"ssid\":", netStatus.mode);
+  j.add("\"net\":{\"https\":%s,\"mode\":%u,\"ssid\":", httpsReady() ? "true" : "false", netStatus.mode);
   j.str(netStatus.ssid);
   j.add(",\"ip\":\"%s\",\"rssi\":%d,\"msg\":", netStatus.ip, netStatus.mode == NET_CONNECTED ? (int)WiFi.RSSI() : 0);
   j.str(netStatus.message);
@@ -335,6 +336,22 @@ static void handleRouteDone() {
     j.add("}");
     sendJson(400, jsonBuf);
   }
+}
+
+// The https page sends the route in small pieces (body = text), because the TLS
+// buffer is small: off = position of this piece, last=1 = load the route.
+static void handleRoutePart() {
+  netStatus.lastPhoneMs = millis();
+  size_t off = strtoul(server.arg("off").c_str(), nullptr, 10);
+  const String &body = server.arg("plain");
+  File f = LittleFS.open(ROUTE_TMP, off ? "a" : "w");
+  // size() is only right for an existing file; after opening with "w" it is the old size
+  bool ok = f && (!off || f.size() == off) && off + body.length() <= 300000 && f.write((const uint8_t *)body.c_str(), body.length()) == body.length();
+  if (f) f.close();
+  if (!ok) { LittleFS.remove(ROUTE_TMP); sendJson(400, "{\"ok\":false,\"error\":\"upload failed, try again\"}"); return; }
+  if (!server.hasArg("last")) { sendJson(200, "{\"ok\":true}"); return; }
+  uploadOk = true; uploadBytes = off + body.length();
+  handleRouteDone();
 }
 
 static void handleRouteGet() {
@@ -545,6 +562,7 @@ void netBegin() {
   server.on("/setup", HTTP_GET, []() { sendGz(SETUP_HTML_GZ, SETUP_HTML_GZ_LEN, "text/html"); });
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/route", HTTP_POST, handleRouteDone, handleRouteUpload);
+  server.on("/api/route/part", HTTP_POST, handleRoutePart);
   server.on("/api/route", HTTP_GET, handleRouteGet);
   server.on("/api/route/clear", HTTP_POST, handleRouteClear);
   server.on("/api/trail", HTTP_GET, handleTrail);

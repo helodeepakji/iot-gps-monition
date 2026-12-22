@@ -118,18 +118,33 @@ Open the phone page → *Position*, or type `GPS?` in the serial monitor (115200
 | data unreadable | bytes, but no valid sentence | common GND, loose TX wire; other baud rates are tried automatically |
 | no satellites | module and wiring are fine | antenna plug, ceramic side up, open sky, several minutes |
 
-**Phone GPS as a backup.** While the module has no fix, the device uses positions
-sent to `/api/gps`; as soon as the module has a fix, the module is used again. With
-Android, install *GPSLogger* (by mendhak) and set *Log to custom URL* (GET) to:
+### Use the phone's GPS instead (live)
+
+The phone finds its position (GPS, helped by the mobile network) and sends it to the
+device about once a second over the hotspot. The device uses it whenever the module has
+no fix, so navigation works even with no GPS module connected.
+
+1. Phone page → *Position* → **Use phone GPS** → **Open the secure page**.
+2. The browser warns once, because the device made its own certificate. Chrome:
+   *Advanced → Proceed*. iPhone: *Show Details → visit this website*.
+3. Tap **Allow** for location. The top bar shows `Phone GPS · ±6 m`.
+4. Choose the destination on that page and leave it open with the screen on.
+
+Bookmark the `https://` address: next time the phone GPS starts by itself. If the hotspot
+gives the device a new address, the warning appears once more.
+
+Positions worse than ±100 m (cell tower only) set the start point for planning a route,
+but are not used for turn-by-turn. *I am here…* sets a start position by hand.
+
+**With the screen off** a web page cannot read the GPS. On Android, install *GPSLogger*
+(by mendhak) instead and set *Log to custom URL* (GET) to:
 
 ```
 http://<device address>/api/gps?lat=%LAT&lon=%LON&spd=%SPD&dir=%DIR&acc=%ACC&alt=%ALT&ts=%TIMESTAMP
 ```
 
 with a logging interval of 1 s and *Keep GPS on between fixes*. The phone page has
-this URL ready to copy. Positions worse than ±100 m (cell towers) are ignored: they
-are no use for turn-by-turn. *I am here…* sets a start position by hand, enough to
-plan a route.
+this URL ready to copy.
 
 ## How it fits together
 
@@ -165,11 +180,14 @@ Limits (`src/config.h` and `LIMITS` in `web/index.html`, keep them equal):
 
 ### HTTP API
 
+Also available on `https://` (`src/tls_proxy.cpp`, BearSSL in `lib/bearssl`).
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/status` | GPS, navigation, trip, Wi-Fi as JSON |
 | POST | `/api/route` | multipart upload of a BGR1 package |
 | GET | `/api/route` | the stored package |
+| POST | `/api/route/part` | the same package in pieces (`off`, `last=1`), used by the https page |
 | POST | `/api/route/clear` | end navigation |
 | GET | `/api/trail` | breadcrumb trail `[[lat,lng],...]` |
 | POST | `/api/cmd` | `view=0..3`, `zoom=0..5`, `tz=<minutes>`, `tripreset=1` |
@@ -194,6 +212,7 @@ bash test/host/run_tests.sh
 - `webapp_test.js` – phone page in jsdom: search → route → streets → upload → auto re-route
 - `test_gps.cpp` – module diagnosis, baud search and phone backup against a simulated module
 - `test_nav.cpp` – device parser and navigator: next turn, distance left, off-route, arrival, bad files
+- `https_test.py` – real Chrome against the device's HTTPS code: certificate warning, live phone GPS, route upload, re-route (needs `playwright`, `google-chrome`, `libmbedtls-dev`)
 - `preview.cpp` – renders every screen with the real UI code to `/tmp/preview_*.ppm`
 
 ## Notes and limits
@@ -204,8 +223,8 @@ bash test/host/run_tests.sh
   (routing.openstreetmap.de, router.project-osrm.org, overpass-api.de). They are
   free but rate-limited; for a commercial product, host your own OSRM/Overpass or
   use a paid provider and change the URLs in `web/index.html`.
-- The phone page uses `http://` (the device can't do HTTPS), so the browser
-  cannot read the phone's own GPS; a logger app can send it instead (see above).
+- The same page is served on `http://` and `https://`. Only the https one can read the
+  phone's GPS. It uses about 23 KB of RAM while open, so it sends a lighter street map.
 - No battery percentage: every ADC-capable pin of the C3 (GPIO 0-4) is already
   used by the display.
 - Many C3 Super Mini boards have weak Wi-Fi; the firmware limits TX power to
