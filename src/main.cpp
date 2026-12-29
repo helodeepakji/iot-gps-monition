@@ -1,7 +1,8 @@
 // =====================================================================
 //  Bike GPS Navigator  –  ESP32-C3 Super Mini + NEO-6M + GC9A01
 //
-//  The DEVICE joins your phone's hotspot (or any Wi-Fi). Open the
+//  The DEVICE joins a saved Wi-Fi, or makes its own network ("direct
+//  link") that the phone joins while keeping its mobile data. Open the
 //  address shown on the round screen (or scan its QR code) on the phone,
 //  search a destination, and the phone computes the route + street map
 //  and uploads it. The device then navigates on its own (works even if
@@ -52,6 +53,7 @@ static void handleButton() {
 //   WIFI:ssid,pass   save a network (pass may be empty)
 //   WIFI:FORGET      remove all saved networks (starts setup hotspot)
 //   SETUP            start the setup hotspot
+//   DIRECT           start the direct link now
 //   CLEAR            end navigation
 //   GPS?             say what is wrong with the GPS module
 //   GPSRAW           show / hide the raw output of the GPS module
@@ -69,6 +71,7 @@ static void handleCommand(char *c) {
     if (comma) { *comma = 0; pass = comma + 1; }
     if (!netAddWifi(ssid, pass)) Serial.println("[WIFI] Invalid network name");
   } else if (!strcmp(c, "SETUP")) netStartSetup();
+  else if (!strcmp(c, "DIRECT")) netStartDirect();
   else if (!strcmp(c, "CLEAR")) { appClearRoute(); Serial.println("[NAV] route cleared"); }
   else if (!strcmp(c, "GPS?")) {
     Serial.printf("[GPS] %s (%lu bytes, %lu baud, %d satellites in view)%s\n", gpsDiagText(), (unsigned long)gpsData.chars,

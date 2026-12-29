@@ -5,6 +5,7 @@
 #include "https.h"
 #include "web_assets.h"
 #include <WiFi.h>
+#include <esp_netif.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
@@ -27,6 +28,11 @@ static char savedPass[MAX_SAVED_WIFI][65];
 
 static uint8_t tryIndex = 0;
 static uint32_t tryStart = 0;
+static uint8_t tryCount = 0;          // failed attempts since the last connection
+static uint32_t directScanAt = 0;     // last search for saved networks on the direct link
+static bool directScanning = false;
+static uint32_t directSwitchAt = 0;   // change to the direct link after the page got its answer
+static bool paired = false;           // a phone has used the direct link before
 static bool mdnsUp = false;
 static uint32_t setupStart = 0;
 static bool joinPending = false;      // trying new credentials while in setup
@@ -140,9 +146,9 @@ bool netAddWifi(const char *ssid, const char *pass) {
     joinPending = true; joinStart = millis();
     snprintf(netStatus.ssid, sizeof(netStatus.ssid), "%s", ssid);
     setMsg("Trying %s ...", ssid);
-  } else if (netStatus.mode != NET_CONNECTED) {
-    tryStart = 0; // retry immediately with the new network first
-  }
+  } else if (netStatus.mode == NET_CONNECTING) {
+    tryStart = 0; tryCount = 0; // retry immediately with the new network first
+  } // on the direct link: joined once the phone has left
   return true;
 }
 
@@ -172,6 +178,7 @@ bool netPhoneActive() { return netStatus.lastPhoneMs && millis() - netStatus.las
 
 void netPrintIp() {
   if (netStatus.mode == NET_CONNECTED) Serial.printf("[IP] http://%s/\n", netStatus.ip);
+  else if (netStatus.mode == NET_DIRECT) Serial.printf("[WIFI] Direct link %s (password %s) -> https://%s/\n", netStatus.apSsid, netStatus.apPass, netStatus.ip);
   else if (netStatus.mode == NET_SETUP_AP) Serial.printf("[WIFI] Setup hotspot %s (password %s) -> http://192.168.4.1/\n", netStatus.apSsid, netStatus.apPass);
   else Serial.println("[WIFI] Not connected");
 }
@@ -183,14 +190,100 @@ static void startMdns() {
 }
 static void stopMdns() { if (mdnsUp) { MDNS.end(); mdnsUp = false; } }
 
+// router = false: DHCP does not name a gateway. The phone then sees that this network does
+// not lead to the internet and keeps using mobile data for maps and routes, while
+// 192.168.4.1 stays reachable over Wi-Fi.
+static void startAp(bool router) {
+  WiFi.softAPConfig(AP_IP, router ? AP_IP : IPAddress(0, 0, 0, 0), IPAddress(255, 255, 255, 0));
+  WiFi.softAP(netStatus.apSsid, netStatus.apPass);
+  WiFi.setTxPower(WIFI_TX_POWER);
+  esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  uint8_t offer = router ? 1 : 0;
+  esp_netif_dhcps_stop(ap);           // options can only be changed while it is stopped
+  esp_err_t e = esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS, &offer, sizeof(offer));
+  if (e == ESP_OK) e = esp_netif_dhcps_start(ap); else esp_netif_dhcps_start(ap);
+  if (e != ESP_OK) Serial.printf("[WIFI] DHCP setup failed: 0x%x\n", (unsigned)e);
+}
+
+void netStartDirect() {
+  stopMdns();
+  joinPending = false;
+  directSwitchAt = 0;
+  WiFi.disconnect(false);
+  WiFi.mode(WIFI_AP);
+  startAp(false);
+  netStatus.mode = NET_DIRECT;
+  netStatus.stations = 0;
+  snprintf(netStatus.ip, sizeof(netStatus.ip), "%s", AP_IP.toString().c_str());
+  snprintf(netStatus.ssid, sizeof(netStatus.ssid), "%s", netStatus.apSsid);
+  directScanning = false;
+  directScanAt = millis();
+  startMdns();
+  if (!paired) app.view = VIEW_CONNECT;  // first time: show the QR codes
+  setMsg("Direct link %s ready", netStatus.apSsid);
+  netPrintIp();
+}
+
+// Phone gone and a saved network in range: go back to it
+static void leaveDirect(uint8_t index) {
+  stopMdns();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_TX_POWER);
+  netStatus.mode = NET_CONNECTING;
+  netStatus.ip[0] = 0;
+  tryIndex = index; tryStart = 0; tryCount = 0;
+}
+
+void netSetDirectAlways(bool on) {
+  netStatus.directAlways = on;
+  wprefs.putBool("direct", on);
+  if (on && (netStatus.mode == NET_CONNECTED || netStatus.mode == NET_CONNECTING)) directSwitchAt = millis() + 1000;
+  if (!on) directSwitchAt = 0;
+}
+
+static void directLoop(uint32_t now) {
+  static uint32_t lastCheck = 0;
+  if (now - lastCheck < 500) return;
+  lastCheck = now;
+  uint8_t n = WiFi.softAPgetStationNum();
+  if (n != netStatus.stations) {
+    bool joined = n > netStatus.stations;
+    netStatus.stations = n;
+    directScanAt = now;                  // short dropouts: give the phone time to come back
+    appToast(joined ? "Phone connected" : "Phone disconnected", joined ? 0x2E8A : 0, 2500);
+  }
+  if (n && !paired && netPhoneActive()) { // the page is open: pairing is done
+    paired = true;
+    wprefs.putBool("paired", true);
+    if (app.view == VIEW_CONNECT) app.view = VIEW_NAV;
+  }
+
+  if (directScanning) {
+    int found = WiFi.scanComplete();
+    if (found == WIFI_SCAN_RUNNING) return;
+    directScanning = false;
+    int match = -1;
+    for (int k = 0; k < netStatus.savedCount && match < 0; k++)
+      for (int i = 0; i < found; i++) if (WiFi.SSID(i) == savedSsid[k]) { match = k; break; }
+    WiFi.scanDelete();
+    if (match >= 0 && !n && !netStatus.directAlways) { leaveDirect(match); return; }
+    WiFi.mode(WIFI_AP);                  // the search had switched the station side on
+    directScanAt = now;
+  } else if (!n && !netStatus.directAlways && netStatus.savedCount && now - directScanAt > DIRECT_SCAN_MS) {
+    directScanning = true;
+    WiFi.scanDelete();
+    WiFi.scanNetworks(true);
+  }
+}
+
 void netStartSetup() {
   stopMdns();
   joinPending = false;
+  directSwitchAt = 0;
   WiFi.disconnect(false);
   WiFi.mode(WIFI_AP_STA);
-  WiFi.softAPConfig(AP_IP, AP_IP, IPAddress(255, 255, 255, 0));
-  WiFi.softAP(netStatus.apSsid, netStatus.apPass);
-  WiFi.setTxPower(WIFI_TX_POWER);
+  startAp(true);
   dns.setErrorReplyCode(DNSReplyCode::NoError);
   dns.start(53, "*", AP_IP);
   netStatus.mode = NET_SETUP_AP;
@@ -211,13 +304,14 @@ static void leaveSetup() {
     netStatus.mode = NET_CONNECTED;
   } else {
     netStatus.mode = NET_CONNECTING;
-    tryStart = 0;
+    tryStart = 0; tryCount = 0;
   }
   if (app.view == VIEW_CONNECT) app.view = VIEW_NAV;
 }
 
 static void onConnected() {
   netStatus.mode = NET_CONNECTED;
+  tryCount = 0;
   snprintf(netStatus.ip, sizeof(netStatus.ip), "%s", WiFi.localIP().toString().c_str());
   snprintf(netStatus.ssid, sizeof(netStatus.ssid), "%s", WiFi.SSID().c_str());
   startMdns();
@@ -488,6 +582,8 @@ static void handleWifiGet() {
   j.add(",\"ip\":\"%s\",\"joining\":%s,\"connected\":%s,\"msg\":", netStatus.ip, joinPending ? "true" : "false",
         WiFi.status() == WL_CONNECTED ? "true" : "false");
   j.str(netStatus.message);
+  j.add(",\"always\":%s,\"ap\":", netStatus.directAlways ? "true" : "false");
+  j.str(netStatus.apSsid);
   if (WiFi.status() == WL_CONNECTED) j.add(",\"staIp\":\"%s\"", WiFi.localIP().toString().c_str());
   j.add(",\"saved\":[");
   for (int i = 0; i < netStatus.savedCount; i++) { if (i) j.add(","); j.str(savedSsid[i]); }
@@ -501,6 +597,11 @@ static void handleWifiAdd() {
   if (!ssid.length() || ssid.length() > 32) { sendJson(400, "{\"ok\":false,\"error\":\"Enter the network name\"}"); return; }
   if (pass.length() && (pass.length() < 8 || pass.length() > 64)) { sendJson(400, "{\"ok\":false,\"error\":\"Password must be 8-64 characters\"}"); return; }
   netAddWifi(ssid.c_str(), pass.c_str());
+  sendJson(200, "{\"ok\":true}");
+}
+
+static void handleWifiDirect() {
+  netSetDirectAlways(server.arg("always") == "1");
   sendJson(200, "{\"ok\":true}");
 }
 
@@ -543,6 +644,8 @@ static void handleNotFound() {
 void netBegin() {
   wprefs.begin("wifi", false);
   loadSaved();
+  netStatus.directAlways = wprefs.getBool("direct", false);
+  paired = wprefs.getBool("paired", false);
 
   uint64_t mac = ESP.getEfuseMac();
   uint32_t lo = (uint32_t)(mac >> 24);
@@ -572,6 +675,7 @@ void netBegin() {
   server.on("/api/wifi", HTTP_GET, handleWifiGet);
   server.on("/api/wifi", HTTP_POST, handleWifiAdd);
   server.on("/api/wifi/forget", HTTP_POST, handleWifiForget);
+  server.on("/api/wifi/direct", HTTP_POST, handleWifiDirect);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/api/resolve", HTTP_GET, handleResolve);
   // captive-portal probes (Android, iOS, Windows)
@@ -584,8 +688,8 @@ void netBegin() {
   server.onNotFound(handleNotFound);
   server.begin();
 
-  if (netStatus.savedCount == 0) {
-    netStartSetup();
+  if (netStatus.savedCount == 0 || netStatus.directAlways) {
+    netStartDirect();
   } else {
     netStatus.mode = NET_CONNECTING;
     tryIndex = 0; tryStart = 0;
@@ -595,6 +699,9 @@ void netBegin() {
 void netLoop() {
   server.handleClient();
   uint32_t now = millis();
+
+  if (directSwitchAt && (int32_t)(now - directSwitchAt) >= 0) { netStartDirect(); return; }
+  if (netStatus.mode == NET_DIRECT) { directLoop(now); return; }
 
   if (netStatus.mode == NET_SETUP_AP) {
     dns.processNextRequest();
@@ -617,8 +724,8 @@ void netLoop() {
         setMsg("Could not join %s. Check name/password and 2.4 GHz.", netStatus.ssid);
         appToast("Wi-Fi join failed", 0xF8A0, 4000);
       }
-    } else if (netStatus.savedCount > 0 && now - setupStart > SETUP_AP_TIMEOUT_MS && WiFi.softAPgetStationNum() == 0) {
-      setMsg("Setup timed out, back to saved networks");
+    } else if (now - setupStart > SETUP_AP_TIMEOUT_MS && WiFi.softAPgetStationNum() == 0) {
+      setMsg("Setup timed out");
       leaveSetup();
     }
     return;
@@ -630,18 +737,21 @@ void netLoop() {
       netStatus.mode = NET_CONNECTING;
       netStatus.ip[0] = 0;
       setMsg("Wi-Fi lost, reconnecting");
-      tryStart = 0;
+      tryStart = 0; tryCount = 0;
     }
     return;
   }
 
   if (netStatus.mode == NET_CONNECTING) {
     if (WiFi.status() == WL_CONNECTED) { onConnected(); return; }
-    if (netStatus.savedCount == 0) { netStartSetup(); return; }
+    if (netStatus.savedCount == 0) { netStartDirect(); return; }
     wl_status_t st = WiFi.status();
     bool failedFast = (st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED) && now - tryStart > 4000;
     if (tryStart == 0 || now - tryStart > 12000 || failedFast) {
-      if (tryStart != 0) tryIndex = (tryIndex + 1) % netStatus.savedCount;
+      if (tryStart != 0) {
+        tryIndex = (tryIndex + 1) % netStatus.savedCount;
+        if (++tryCount >= netStatus.savedCount) { netStartDirect(); return; }  // none here: away from home
+      }
       if (tryIndex >= netStatus.savedCount) tryIndex = 0;
       snprintf(netStatus.ssid, sizeof(netStatus.ssid), "%s", savedSsid[tryIndex]);
       WiFi.disconnect(false);

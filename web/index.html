@@ -235,6 +235,14 @@ a.btn{text-align:center}
     </div>
 
     <div class="sec">
+      <h3>Phone link</h3>
+      <div class="msg" id="linkMsg" style="margin-top:0">–</div>
+      <label class="check"><input type="checkbox" id="directAlways"> Always use the direct link (skip saved Wi-Fi, connects fastest)</label>
+      <details style="margin:10px 0 14px"><summary class="hint" style="cursor:pointer">iPhone: open this page by itself, like CarPlay</summary>
+        <div class="hint">1. Settings → Wi-Fi → <b class="apName">BikeGPS</b> → <b>Auto-Join</b> on.<br>
+          2. Shortcuts app → Automation → <b>+</b> → <b>Wi-Fi</b> → choose <b class="apName">BikeGPS</b> → <b>Run Immediately</b>.<br>
+          3. Add the action <b>Open URLs</b> with <b>https://192.168.4.1/?gps=1</b></div>
+      </details>
       <h3>Wi-Fi networks on the device</h3>
       <div class="list" id="savedList"></div>
       <form id="wifiForm" autocomplete="off" style="margin-top:10px">
@@ -830,6 +838,10 @@ let searchSeq = 0;
 async function runSearch(q, live) {
   const seq = ++searchSeq;
   let loc = parseLocation(q);
+  if (loc && loc.short && status && status.net.mode === 4) {   // the device has no internet on the direct link
+    if (!loc.label) { msg('Short Google links cannot be opened on the direct link. In Google Maps long-press the place, copy the coordinates and paste them here.', 'err'); return; }
+    loc = { query: loc.label };
+  }
   if (loc && loc.short) {
     if (live) return;
     msg('Opening Google Maps link…');
@@ -1142,6 +1154,10 @@ $('tripReset').onclick = () => { if (confirm('Reset trip distance and time?')) {
 async function loadWifi() {
   try {
     const w = await fetchJson('/api/wifi', {}, 4000), box = $('savedList'); box.textContent = '';
+    $('directAlways').checked = !!w.always;
+    if (w.ap) document.querySelectorAll('.apName').forEach(e => { e.textContent = w.ap; });
+    $('linkMsg').textContent = w.mode === 4 ? 'Direct link: your phone is on the device\'s own Wi-Fi. Maps and routes use mobile data.'
+      : `On Wi-Fi "${w.ssid}". Away from it, the device starts its own Wi-Fi ${w.ap || ''} by itself.`;
     for (const s of w.saved) {
       const row = document.createElement('div'), n = document.createElement('span'), b = document.createElement('button');
       n.textContent = (s === w.ssid && w.connected ? '● ' : '') + s; b.className = 'btn danger sm'; b.textContent = 'Remove';
@@ -1150,6 +1166,15 @@ async function loadWifi() {
     }
   } catch (e) {}
 }
+$('directAlways').onchange = async () => {
+  const on = $('directAlways').checked;
+  try {
+    await post('/api/wifi/direct', { always: on ? 1 : 0 });
+    $('linkMsg').textContent = !on ? 'Saved. The device joins a saved Wi-Fi again when it is in range and no phone is on the direct link.'
+      : status && status.net.mode === 4 ? 'Saved. The direct link starts at every power-on.'
+      : `Now join the Wi-Fi ${status ? 'shown on the round display' : 'of the device'} and open https://192.168.4.1/`;
+  } catch (e) { $('directAlways').checked = !on; $('linkMsg').textContent = 'Could not reach the device.'; }
+};
 $('wifiForm').addEventListener('submit', async e => {
   e.preventDefault();
   const ssid = $('ssid').value.trim(), pass = $('pass').value;
