@@ -50,7 +50,8 @@ function fakeFetch(url, opts = {}) {
   if (url.includes('photon.komoot.io')) return respond({ features: [{ geometry: { coordinates: [77.2301, 28.6201] }, properties: { name: 'India Gate Lawns', city: 'New Delhi' } }] });
   if (url.startsWith('/api/status')) return respond(status);
   if (url.startsWith('/api/trail')) return respond([]);
-  if (url.startsWith('/api/wifi')) return respond({ saved: ['Phone'], ssid: 'Phone', connected: true });
+  if (url.startsWith('/api/wifi/direct')) { posts.push('direct ' + opts.body); return respond({ ok: true }); }
+  if (url.startsWith('/api/wifi')) return respond({ mode: 1, saved: ['Phone'], ssid: 'Phone', connected: true, always: false, ap: 'BikeGPS-3F2A' });
   if (url.startsWith('/api/cmd')) return respond({ ok: true });
   if (url.startsWith('/api/route/clear')) return respond({ ok: true });
   if (url.startsWith('/api/route')) return respond('no route', 404);
@@ -155,6 +156,24 @@ const w = dom.window, $ = id => w.document.getElementById(id);
   status.gps = { ...okGps, fix: true, diag: 0, phone: true, acc: 8, chars: 0 };
   await sleep(1200);
   assert.ok(/Phone GPS · ±8 m/.test($('gpsChip').textContent), $('gpsChip').textContent);
+
+  // direct link: setting is sent, and a short Google link is searched by its name (device has no internet)
+  assert.ok(/BikeGPS-3F2A/.test($('linkMsg').textContent), $('linkMsg').textContent);
+  $('directAlways').click();
+  await sleep(50);
+  assert.ok(posts.includes('direct always=1'), 'direct link setting sent');
+  status.net = { ...status.net, mode: 4, ssid: 'BikeGPS-3F2A', ip: '192.168.4.1' };
+  await sleep(1200);
+  const resolves = () => calls.filter(u => u.startsWith('/api/resolve')).length, r0 = resolves();
+  $('q').value = 'https://maps.app.goo.gl/AbC123xyz';
+  $('searchForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+  await sleep(100);
+  assert.ok(/copy the coordinates/.test($('msg').textContent), $('msg').textContent);
+  $('q').value = 'India Gate\nhttps://maps.app.goo.gl/AbC123xyz';
+  $('searchForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+  await sleep(150);
+  assert.ok(/India Gate/.test($('results').textContent), 'searched by name');
+  assert.strictEqual(resolves(), r0, 'device not asked to expand links on the direct link');
   console.log(`webapp OK: ${calls.length} requests, upload ${uploads[0].length} bytes`);
   process.exit(0);
 })().catch(e => { console.error('FAIL', e.message); process.exit(1); });

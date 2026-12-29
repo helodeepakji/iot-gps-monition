@@ -6,7 +6,7 @@
 //  LCD   : 1.28" round GC9A01 240x240 (SPI)
 // =====================================================================
 
-#define FW_VERSION "2.5.0"
+#define FW_VERSION "2.6.0"
 
 // ---------------- GPS ----------------
 #define GPS_RX_PIN 5          // ESP RX  <- GPS TX
@@ -48,7 +48,10 @@
 // Many ESP32-C3 Super Mini boards have a badly tuned antenna and fail to
 // associate at full power. 8.5 dBm is plenty for a phone on the handlebar.
 #define WIFI_TX_POWER   WIFI_POWER_8_5dBm
-#define SETUP_AP_TIMEOUT_MS (5UL * 60UL * 1000UL) // leave setup after 5 min if networks are saved
+// Direct link: with no saved Wi-Fi around, the device makes its own network and the phone
+// joins it by itself. While no phone is on it, look for saved networks this often.
+#define DIRECT_SCAN_MS  30000UL
+#define SETUP_AP_TIMEOUT_MS (5UL * 60UL * 1000UL) // leave setup after 5 min if nobody joined
 
 // ---------------- Route limits (must match web/index.html LIMITS) ----------------
 #define MAX_ROUTE_POINTS 1500

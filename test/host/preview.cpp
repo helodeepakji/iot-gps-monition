@@ -84,6 +84,8 @@ int main() {
   app.view = VIEW_CONNECT; dump("7_connect");
   netStatus.mode = NET_SETUP_AP; strcpy(netStatus.apSsid, "BikeGPS-3F2A"); strcpy(netStatus.apPass, "9c41e07b"); strcpy(netStatus.message, "");
   dump("8_setup");
+  netStatus.mode = NET_DIRECT; strcpy(netStatus.ip, "192.168.4.1"); netStatus.stations = 0; dump("8_direct_join");
+  netStatus.stations = 1; dump("8_direct_open");
   netStatus.mode = NET_CONNECTED;
   route.clear(); nav.reset(); app.view = VIEW_NAV; dump("9_nav_nodest");
   strcpy(app.toast, "Route received"); app.toastColor = 0x2E8A; app.toastUntil = fakeMs + 1000; dump("10_toast");

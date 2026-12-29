@@ -409,7 +409,8 @@ static uint16_t gpsColor() { // green: position ok, amber: searching, red: modul
 static void drawStatusDots() {
   uint16_t g = gpsColor();
   fb.fillSmoothCircle(22, 160, 4, g);
-  uint16_t w = netStatus.mode == NET_CONNECTED ? rgb(40, 210, 120) : (netStatus.mode == NET_SETUP_AP ? C_BLUE : C_DIM);
+  uint16_t w = netStatus.mode == NET_CONNECTED ? rgb(40, 210, 120) : (netStatus.mode == NET_DIRECT && netStatus.stations ? rgb(40, 210, 120) :
+               netStatus.mode == NET_SETUP_AP || netStatus.mode == NET_DIRECT ? C_BLUE : C_DIM);
   fb.fillSmoothCircle(218, 160, 4, w);
   if (netPhoneActive()) fb.drawCircle(218, 160, 6, w);
 }
@@ -723,7 +724,8 @@ static void viewNav() {
   } else {
     if (netStatus.mode == NET_CONNECTED) snprintf(b, sizeof(b), "Open %s", netStatus.ip);
     else if (netStatus.mode == NET_SETUP_AP) snprintf(b, sizeof(b), "Wi-Fi setup: press button");
-    else snprintf(b, sizeof(b), "Turn on phone hotspot");
+    else if (netStatus.mode == NET_DIRECT) snprintf(b, sizeof(b), netStatus.stations ? "Open %s" : "Join %s", netStatus.stations ? netStatus.ip : netStatus.apSsid);
+    else snprintf(b, sizeof(b), "Looking for Wi-Fi");
     banner(C_SLATE, "No destination", b);
   }
   statusRow();
@@ -892,6 +894,26 @@ static void viewConnect() {
     fb.setTextColor(C_GRAY);
     fb.drawString("Join, then open 192.168.4.1", 120, 205);
     if (netStatus.message[0]) drawFit(netStatus.message, 120, 218, 120);
+  } else if (netStatus.mode == NET_DIRECT) {
+    // step 1: join the network, step 2 (phone is on it): open the page
+    bool on = netStatus.stations > 0;
+    fb.setFont(&fonts::DejaVu12);
+    fb.setTextColor(C_TEXT);
+    fb.drawString(on ? "2. Open the page" : "1. Connect phone", 120, 30);
+    if (on) snprintf(b, sizeof(b), "https://%s/?gps=1", netStatus.ip);
+    else snprintf(b, sizeof(b), "WIFI:T:WPA;S:%s;P:%s;;", netStatus.apSsid, netStatus.apPass);
+    fb.fillRoundRect(60, 40, 120, 120, 6, C_WHITE);
+    fb.qrcode(b, 70, 50, 100, on ? 2 : 3);
+    fb.setTextColor(on ? rgb(120, 200, 255) : C_TEXT);
+    fb.drawString(on ? netStatus.ip : netStatus.apSsid, 120, 172);
+    if (!on) {
+      snprintf(b, sizeof(b), "Password  %s", netStatus.apPass);
+      fb.setTextColor(rgb(120, 200, 255));
+      fb.drawString(b, 120, 189);
+    }
+    fb.setFont(&fonts::DejaVu9);
+    fb.setTextColor(C_GRAY);
+    fb.drawString(on ? "Phone connected" : "Scan with the camera", 120, on ? 190 : 205);
   } else if (netStatus.mode == NET_CONNECTED) {
     fb.setFont(&fonts::DejaVu12);
     fb.setTextColor(C_TEXT);
@@ -916,7 +938,7 @@ static void viewConnect() {
     drawFit(netStatus.ssid, 120, 118, 170);
     fb.setFont(&fonts::DejaVu9);
     fb.setTextColor(C_GRAY);
-    fb.drawString("Turn on your phone hotspot", 120, 146);
+    fb.drawString("Not here? Direct link follows", 120, 146);
     fb.drawString("Hold button 6 s for Wi-Fi setup", 120, 162);
   }
   drawStatusDots();

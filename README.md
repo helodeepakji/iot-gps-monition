@@ -42,17 +42,42 @@ about 1.4 MB and the route is stored in the 896 KB LittleFS partition.
 
 ## First ride: connecting your phone
 
-1. Power on. With no saved Wi-Fi the screen shows **Wi-Fi setup** with a QR code.
-2. Scan that QR code with the phone camera (or join `BikeGPS-XXXX` with the
-   password on screen). The setup page opens by itself (or open `192.168.4.1`).
-3. Pick your **phone's hotspot** and enter its password. On iPhone, turn on
-   *Maximize Compatibility* so the hotspot uses 2.4 GHz.
-4. Turn the hotspot on. The device joins it and shows a second QR code with its
-   address (for example `http://192.168.43.27/`, or `http://bikegps.local`).
-   Scan it and add the page to your home screen.
+The device needs no home Wi-Fi and no hotspot. Away from saved networks it makes its
+own Wi-Fi, the **direct link**. The phone joins it and keeps using **mobile data** for
+maps and routes, because the device's DHCP does not announce a gateway.
 
-From then on the device joins the hotspot automatically each time you power it on
-(it remembers 3 networks). To change networks, hold the button for 6 seconds.
+1. Power on. The screen shows **1. Connect phone** with a QR code. Scan it with the
+   phone camera to join `BikeGPS-XXXX` (the password is on the screen).
+2. If iPhone says the network has no internet, choose to keep using the Wi-Fi. Leave
+   **Mobile Data** on and allow it for Safari.
+3. The screen changes to **2. Open the page**. Scan that code. Safari warns once about the
+   device's own certificate: *Show Details → visit this website*. Then allow location.
+
+The address is always `https://192.168.4.1/`, so it can be bookmarked.
+
+### iPhone: connect by itself, like CarPlay
+
+1. *Settings → Wi-Fi → BikeGPS-XXXX*: **Auto-Join** on.
+2. *Shortcuts → Automation → + → Wi-Fi*, choose `BikeGPS-XXXX`, **Run Immediately**, and add
+   the action **Open URLs** with `https://192.168.4.1/?gps=1`.
+3. On the page, *Phone link* → **Always use the direct link**, so the device does not look
+   for home Wi-Fi first.
+
+Power on the bike, unlock the phone, and the page opens. iOS decides when it joins a network
+without internet; at home it may prefer the home Wi-Fi.
+
+Limits: a web page reads the phone's GPS only while it is open with the screen on. With a
+working GPS module the phone can be locked. Safari has no Web Bluetooth, so the link is
+Wi-Fi only. The device has no internet on the direct link, so short `maps.app.goo.gl` links
+are searched by name, or paste the coordinates instead.
+
+### Saved Wi-Fi or a phone hotspot (optional)
+
+Add networks on the phone page, or hold the button for 6 seconds for the setup page. The
+device tries saved networks first (it remembers 3) and starts the direct link when none is
+there. While no phone is on the direct link it looks for saved networks every 30 seconds.
+This is the way to use Android phones that do not use mobile data next to such a Wi-Fi.
+On an iPhone hotspot turn on *Maximize Compatibility* (2.4 GHz).
 
 ## Navigating
 
