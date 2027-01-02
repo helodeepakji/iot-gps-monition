@@ -202,16 +202,26 @@ a.btn{text-align:center}
           Then tap <b>Allow</b> for location.</div>
         <div class="tools"><a class="btn sm" id="secureLink" style="text-decoration:none">Open the secure page</a></div>
         <div class="msg err" id="secureMsg"></div>
-        <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">Screen off while riding? (Android app)</summary>
-        <div class="hint">A web page can read the GPS only while it is open with the screen on. The free app <b>GPSLogger</b> (F-Droid, by mendhak) also works with the screen off.<br>
-          1. Logging details → <b>Log to custom URL</b>: on. Paste this as the URL, method GET:</div>
-        <input id="gpsUrl" class="field" readonly style="margin-top:8px;font-size:12px">
-        <div class="tools"><button class="btn sm" id="gpsCopy" type="button">Copy URL</button></div>
-        <div class="hint">2. Performance → logging interval <b>1 second</b>, and keep GPS on between fixes.<br>
-          3. Allow location "all the time", then press <b>Start logging</b>.<br>
-          If the device gets a new address, copy the URL again.</div>
-        </details>
       </div>
+      <details id="bgIphone" style="margin-top:10px"><summary class="hint" style="cursor:pointer">iPhone: use it with the screen off</summary>
+        <div class="hint">A web page can read the GPS only while the screen is on. The free app <b>Overland GPS Tracker</b> also works with the iPhone locked. Once:<br>
+          1. Install it: <a href="https://apps.apple.com/app/id1292426766" target="_blank" rel="noopener">App Store</a>. Open it, and allow location <b>Always</b> with <b>Precise Location</b> on.<br>
+          2. Come back here and tap:</div>
+        <div class="tools"><a class="btn sm" id="bgSetup" style="text-decoration:none">Connect Overland to the device</a></div>
+        <div class="hint">3. In Overland turn <b>tracking on</b> and tap <b>Send Now</b>. Allow <b>local network</b> if iPhone asks. The device then sets up the app by itself.<br>
+          4. Lock the phone. The round display keeps moving.<br>
+          Leave Overland in the background, do not swipe it away. Turn tracking off after the ride, it uses a lot of battery.</div>
+        <div class="msg" id="bgMsg"></div>
+      </details>
+      <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">Screen off while riding? (Android app)</summary>
+      <div class="hint">A web page can read the GPS only while it is open with the screen on. The free app <b>GPSLogger</b> (F-Droid, by mendhak) also works with the screen off.<br>
+        1. Logging details → <b>Log to custom URL</b>: on. Paste this as the URL, method GET:</div>
+      <input id="gpsUrl" class="field" readonly style="margin-top:8px;font-size:12px">
+      <div class="tools"><button class="btn sm" id="gpsCopy" type="button">Copy URL</button></div>
+      <div class="hint">2. Performance → logging interval <b>1 second</b>, and keep GPS on between fixes.<br>
+        3. Allow location "all the time", then press <b>Start logging</b>.<br>
+        If the device gets a new address, copy the URL again.</div>
+      </details>
     </div>
 
     <div class="sec">
@@ -1057,12 +1067,16 @@ const GPS_HELP = [
 function renderPosition(s) {
   const g = s.gps, el = $('posMsg');
   el.className = 'msg' + (g.fix ? ' good' : g.diag < 2 ? ' err' : '');
-  el.textContent = g.phone ? `Auto: using the phone's GPS (±${g.acc} m). ${GPS_HELP[g.diag] || 'The GPS module signal is weaker right now.'}`
+  el.textContent = g.phone ? `Auto: using the phone's GPS (±${g.acc} m)${g.bg ? ', also with the screen off' : ''}. ${GPS_HELP[g.diag] || 'The GPS module signal is weaker right now.'}`
     : g.fix ? `Auto: using the GPS module (${g.sats} satellites).${geoWatch != null ? ' The phone takes over if its signal gets weak.' : ''}`
     : g.diag === undefined ? 'Update the device firmware to use the phone GPS.' : GPS_HELP[g.diag] || '';
   const host = s.net.ip || location.host;
   const url = `http://${host}/api/gps?lat=%LAT&lon=%LON&spd=%SPD&dir=%DIR&acc=%ACC&alt=%ALT&ts=%TIMESTAMP`;
   if ($('gpsUrl').value !== url) $('gpsUrl').value = url;
+  // The app posts over plain http to its own port (src/overland.cpp)
+  $('bgSetup').href = `overland://setup?url=${encodeURIComponent(`http://${host}:8080/`)}&device_id=bikegps`;
+  $('bgMsg').textContent = g.bg ? 'Overland is sending positions. You can lock the phone.' : 'Not receiving anything from Overland yet.';
+  $('bgMsg').className = 'msg' + (g.bg ? ' good' : '');
   $('secureLink').href = `https://${host}/?gps=1`;
   $('secureMsg').textContent = s.net.https === false ? 'The device is short of memory. End navigation, then open the secure page.' : '';
 }
@@ -1107,7 +1121,7 @@ function onPhonePos(p) {
     if (first && !(status && status.gps.fix)) post('/api/gps', { src: 'map', lat: o.lat.toFixed(7), lon: o.lng.toFixed(7) }).catch(() => {});
     return;
   }
-  if (/^Rough position|^Starting the phone/.test($('msg').textContent)) msg('Phone GPS is live. Choose a destination. Keep this page open and the screen on.', 'good');
+  if (/^Rough position|^Starting the phone/.test($('msg').textContent)) msg('Phone GPS is live. Choose a destination. ' + (status && status.gps.bg ? 'You can lock the phone.' : 'Keep this page open and the screen on, or see Position for use with the screen off.'), 'good');
   sendGeo(o);
 }
 async function keepAwake() {
