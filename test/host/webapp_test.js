@@ -146,6 +146,8 @@ const w = dom.window, $ = id => w.document.getElementById(id);
 
   // GPS module broken, phone position used instead
   assert.ok(/using the GPS module/.test($('posMsg').textContent), $('posMsg').textContent);
+  assert.strictEqual($('bgSetup').href, `overland://setup?url=${encodeURIComponent(`http://${status.net.ip}:8080/`)}&device_id=bikegps`);
+  assert.ok(/Not receiving/.test($('bgMsg').textContent));
   const okGps = status.gps;
   status.gps = { ...okGps, fix: false, diag: 0, phone: false, chars: 0 };
   await sleep(1200);

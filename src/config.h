@@ -6,7 +6,7 @@
 //  LCD   : 1.28" round GC9A01 240x240 (SPI)
 // =====================================================================
 
-#define FW_VERSION "2.6.0"
+#define FW_VERSION "2.7.0"
 
 // ---------------- GPS ----------------
 #define GPS_RX_PIN 5          // ESP RX  <- GPS TX

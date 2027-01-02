@@ -25,6 +25,10 @@ if [ -n "$TGPS" ]; then
   /tmp/bikegps_test_gps
 else echo "skipped (run 'pio run' once to download TinyGPSPlus)"; fi
 
+echo "== background phone GPS (Overland app)"
+g++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -Itest/host/overland_stubs -Isrc test/host/test_overland.cpp src/overland.cpp -o /tmp/bikegps_test_overland
+/tmp/bikegps_test_overland
+
 echo "== https page + live phone GPS in Chrome"
 if python3 -c "import playwright" 2>/dev/null && command -v google-chrome >/dev/null && [ -f /usr/include/mbedtls/ssl.h ]; then python3 test/host/https_test.py
 else echo "skipped (needs playwright, google-chrome, libmbedtls-dev)"; fi

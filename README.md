@@ -66,8 +66,8 @@ The address is always `https://192.168.4.1/`, so it can be bookmarked.
 Power on the bike, unlock the phone, and the page opens. iOS decides when it joins a network
 without internet; at home it may prefer the home Wi-Fi.
 
-Limits: a web page reads the phone's GPS only while it is open with the screen on. With a
-working GPS module the phone can be locked. Safari has no Web Bluetooth, so the link is
+Limits: a web page reads the phone's GPS only while it is open with the screen on. To lock the
+phone, use a working GPS module or the Overland app (see *With the screen off* below). Safari has no Web Bluetooth, so the link is
 Wi-Fi only. The device has no internet on the direct link, so short `maps.app.goo.gl` links
 are searched by name, or paste the coordinates instead.
 
@@ -174,8 +174,22 @@ gives the device a new address, the warning appears once more.
 Positions worse than ±100 m (cell tower only) set the start point for planning a route,
 but are not used for turn-by-turn. *I am here…* sets a start position by hand.
 
-**With the screen off** a web page cannot read the GPS. On Android, install *GPSLogger*
-(by mendhak) instead and set *Log to custom URL* (GET) to:
+**With the screen off** a web page cannot read the GPS, so an app has to send the position.
+
+*iPhone:* install the free [Overland GPS Tracker](https://apps.apple.com/app/id1292426766).
+
+1. Allow location *Always*, with *Precise Location* on.
+2. On the phone page, *Position* → *iPhone: use it with the screen off* → **Connect Overland to
+   the device** (or enter `http://192.168.4.1:8080/` as the server in Overland).
+3. In Overland turn tracking on and tap *Send Now*. Allow *local network* if iPhone asks.
+
+The device answers the first position with the app's settings (every second, full accuracy,
+newest position only), so nothing else has to be set. The phone page says *Overland is sending
+positions* when it works. Do not swipe the app away, and turn tracking off after the ride to
+save battery. Choosing a destination and planning a new route after a wrong turn still need
+the page open: with the phone locked the device says *Off route* and keeps the old route.
+
+*Android:* install *GPSLogger* (by mendhak) and set *Log to custom URL* (GET) to:
 
 ```
 http://<device address>/api/gps?lat=%LAT&lon=%LON&spd=%SPD&dir=%DIR&acc=%ACC&alt=%ALT&ts=%TIMESTAMP
@@ -230,6 +244,7 @@ Also available on `https://` (`src/tls_proxy.cpp`, BearSSL in `lib/bearssl`).
 | GET | `/api/trail` | breadcrumb trail `[[lat,lng],...]` |
 | POST | `/api/cmd` | `view=0..3`, `zoom=0..5`, `tz=<minutes>`, `tripreset=1` |
 | GET/POST | `/api/gps` | phone position: `lat`, `lon`, `spd` (m/s), `dir`, `acc` (m), `alt`, `ts` (unix s); `src=map` = start position only |
+| POST | `:8080/` | positions from the Overland app as GeoJSON (`src/overland.cpp`) |
 | GET/POST | `/api/wifi` | list saved networks / add one (`ssid`, `pass`) |
 | POST | `/api/wifi/forget` | `ssid=...` or `all=1` |
 | GET | `/api/scan` | nearby networks (setup page) |
@@ -249,6 +264,7 @@ bash test/host/run_tests.sh
 - `encode_test.js` – route encoder: simplification, turn angles, ASCII names, size limits
 - `webapp_test.js` – phone page in jsdom: search → route → streets → upload → auto re-route
 - `test_gps.cpp` – module diagnosis, baud search and automatic module/phone switching against a simulated module
+- `test_overland.cpp` – background GPS receiver: real requests over sockets, app settings, 1000-point backlog, bad data
 - `test_nav.cpp` – device parser and navigator: next turn, distance left, off-route, arrival, bad files
 - `https_test.py` – real Chrome against the device's HTTPS code: certificate warning, live phone GPS, route upload, re-route (needs `playwright`, `google-chrome`, `libmbedtls-dev`)
 - `preview.cpp` – renders every screen with the real UI code to `/tmp/preview_*.ppm`

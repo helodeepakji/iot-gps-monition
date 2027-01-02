@@ -3,6 +3,7 @@
 #include "app.h"
 #include "gps.h"
 #include "https.h"
+#include "overland.h"
 #include "web_assets.h"
 #include <WiFi.h>
 #include <esp_netif.h>
@@ -343,10 +344,10 @@ static void handleRoot() {
 static void buildStatus(JBuf &j) {
   const GpsData &g = gpsData;
   j.add("{\"fw\":\"%s\",\"up\":%lu,\"heap\":%u,", FW_VERSION, (unsigned long)(millis() / 1000), (unsigned)ESP.getFreeHeap());
-  j.add("\"gps\":{\"fix\":%s,\"lat\":%.7f,\"lng\":%.7f,\"spd\":%.1f,\"crs\":%.1f,\"crsOk\":%s,\"alt\":%.0f,\"hdop\":%.1f,\"sats\":%d,\"view\":%d,\"chars\":%lu,\"baud\":%lu,\"hz\":%u,\"phone\":%s,\"diag\":%u,\"acc\":%.0f",
+  j.add("\"gps\":{\"fix\":%s,\"lat\":%.7f,\"lng\":%.7f,\"spd\":%.1f,\"crs\":%.1f,\"crsOk\":%s,\"alt\":%.0f,\"hdop\":%.1f,\"sats\":%d,\"view\":%d,\"chars\":%lu,\"baud\":%lu,\"hz\":%u,\"phone\":%s,\"bg\":%s,\"diag\":%u,\"acc\":%.0f",
         g.fix ? "true" : "false", g.lat, g.lon, g.speedKmh, app.heading, g.courseOk ? "true" : "false", g.alt, g.hdop, g.sats, g.inView,
         (unsigned long)g.chars, (unsigned long)g.baud, g.rateHz,
-        g.phone ? "true" : "false", (unsigned)g.diag, g.phone ? g.acc : 0.0f);
+        g.phone ? "true" : "false", overlandActive() ? "true" : "false", (unsigned)g.diag, g.phone ? g.acc : 0.0f);
   if (g.timeOk) j.add(",\"utc\":\"%04d-%02d-%02dT%02d:%02d:%02dZ\"", g.year, g.month, g.day, g.hour, g.minute, g.second);
   j.add("},");
   if (app.hasLast) j.add("\"last\":[%.7f,%.7f],", app.lastLat, app.lastLon);

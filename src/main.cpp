@@ -14,6 +14,7 @@
 #include "gps.h"
 #include "net.h"
 #include "https.h"
+#include "overland.h"
 #include "ui.h"
 
 // ---------------------------------------------------------------- button
@@ -122,6 +123,7 @@ void loop() {
   appTick();
   netLoop();
   httpsLoop();
+  overlandLoop();
   handleButton();
   handleSerial();
 
